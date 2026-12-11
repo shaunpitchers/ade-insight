@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ade_insight.core.products import CLIMATE_CLASSES
+from ade_insight.core.products import CLIMATE_CLASSES, classify_cabinet_by_food_mean
 
 CLIMATE_NOMINALS: dict[str, tuple[float, float]] = {
     name: (c.temp_c, c.rh_percent) for name, c in CLIMATE_CLASSES.items()
@@ -45,12 +45,44 @@ class TestResults:
     plots: dict[str, Path | None]
     calibration: dict[str, Any] | None
     warnings: list[str] = field(default_factory=list)
+    pending: bool = False  # planned test point without a run yet
+    original_climate: str | None = None  # the analysis' class, before any override
+
+    @classmethod
+    def placeholder(cls, climate_class: str, mode: str) -> TestResults:
+        return cls(
+            run_dir=Path(),
+            climate_class=climate_class,
+            food_class=None,
+            cabinet_class=mode,
+            test_start=None,
+            per_probe={},
+            ambient_temp_c=None,
+            gradient={},
+            power={},
+            product={},
+            plots={},
+            calibration=None,
+            pending=True,
+        )
+
+    @property
+    def point(self) -> str:
+        return f"{self.climate_class or '?'} {self.cabinet_class or 'fridge'}"
 
     @property
     def mode_title(self) -> str:
-        if self.cabinet_class == "freezer":
-            return f"Freezer Mode – {self.food_class or '?'}"
-        return f"Chiller Mode – {self.food_class or '?'}"
+        mode = "Freezer Mode" if self.cabinet_class == "freezer" else "Chiller Mode"
+        if self.pending:
+            return f"{mode} – test pending"
+        return f"{mode} – {self.food_class or '?'}"
+
+    @property
+    def covered_label(self) -> str:
+        """Entry in the 'Tests covered' table."""
+        if self.pending:
+            return f"{'L' if self.cabinet_class == 'freezer' else 'M'} (pending)"
+        return self.food_class or "?"
 
     @property
     def operating_temperature(self) -> str:
@@ -105,11 +137,16 @@ def load_test_results(run_dir: str | Path) -> TestResults:
     for group in (s.get("warnings") or {}).values():
         warnings += [str(w) for w in group or []]
     plots = {k: _plot(run_dir, v) for k, v in (s.get("plots") or {}).items()}
+    cabinet_class = product.get("cabinet_class")
+    if not cabinet_class:  # run analysed without a product: classify from the pack mean
+        means = [_f(v.get("mean")) for v in per_probe.values() if isinstance(v, dict)]
+        means = [m for m in means if m is not None]
+        cabinet_class = classify_cabinet_by_food_mean(sum(means) / len(means)) if means else None
     return TestResults(
         run_dir=run_dir,
         climate_class=s.get("climate_class"),
         food_class=s.get("food_class"),
-        cabinet_class=product.get("cabinet_class"),
+        cabinet_class=cabinet_class,
         test_start=start,
         per_probe={str(k): v for k, v in per_probe.items()},
         ambient_temp_c=_f((s.get("ambient_means") or {}).get("temp_c")),

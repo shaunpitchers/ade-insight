@@ -702,6 +702,7 @@ class MainWindow(QMainWindow):
         self.probe_cal.chamber.currentTextChanged.connect(self._update_steps)
         self.probe_cal.changed.connect(self._update_steps)
         self.report_inputs.changed.connect(self._update_steps)
+        self.report_inputs.changed.connect(self._refresh_report_checklist)
         self.setAcceptDrops(True)
         self._project_path: Path | None = None
         self._on_analysis_mode_changed()
@@ -733,6 +734,10 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.diagnostics.results)
         elif is_report:
             self.tabs.setCurrentWidget(self.report_results)
+            self._refresh_report_checklist()
+            left, right = self.main_splitter.sizes()
+            if left < 700:  # the report form needs more room than the analysis forms
+                self.main_splitter.setSizes([700, max(left + right - 700, 400)])
         elif self.tabs.currentIndex() in special:
             self.tabs.setCurrentWidget(self.summary_page)
 
@@ -800,10 +805,13 @@ class MainWindow(QMainWindow):
             return bool(path.strip()) and Path(path.strip()).is_file()
 
         if mode == "report":
-            n = len(self.report_inputs.tests)
+            n, runs = len(self.report_inputs.tests), self.report_inputs.runs_added()
             for row, (title, note) in enumerate(
                 [
-                    ("1  Report", f"{n} test(s) ✓" if self.report_inputs.ready() else "required"),
+                    (
+                        "1  Report",
+                        f"{runs} of {n} runs" if self.report_inputs.ready() else "required",
+                    ),
                     ("2  Calibration", "n/a"),
                     ("3  Settings", "n/a"),
                 ]
@@ -1751,6 +1759,11 @@ class MainWindow(QMainWindow):
         self.summary_cards.empty.setText("Run failed — see Logs for details.")
         self.tabs.setCurrentWidget(self.log)
         QMessageBox.critical(self, "Run failed", message)
+
+    def _refresh_report_checklist(self) -> None:
+        if (self.analysis_mode.currentData() or "") != "report":
+            return  # built on demand: it reads the run folders
+        self.report_results.show_checklist(self.report_inputs.checklist())
 
     def generate_report(self) -> None:
         if not self.report_inputs.ready():

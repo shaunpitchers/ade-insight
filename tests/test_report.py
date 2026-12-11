@@ -13,9 +13,10 @@ import pytest
 
 docx = pytest.importorskip("docx")
 
-from ade_insight.report.docx_report import build_report
+from ade_insight.report.docx_report import PENDING_TEXT, build_report
 from ade_insight.report.results import load_test_results
 from ade_insight.report.spec import (
+    STANDARD_POINTS,
     CabinetDetails,
     ReportSpec,
     ReportTest,
@@ -147,7 +148,7 @@ def test_report_structure_and_values(runs, tmp_path):
     ]
     assert "VCC Test ISO 22041:2019 Test Report" in texts
     joined = "\n".join(texts)
-    assert "File reference number: \t                             ADE-0001-A" in joined
+    assert "File reference number:\tADE-0001-A" in joined
     assert "11/12/2026" in joined
     assert "Figure 3. Temperature of all Test Simulators during the stable period." in joined
     assert "(Figure 3)." in joined
@@ -186,7 +187,6 @@ def test_report_structure_and_values(runs, tmp_path):
     assert props.title == "VCC Test ISO 22041:2019 Test Report"
     assert props.keywords == "ADE-0001-A"
     assert any("loaded cabinet" in m for m in built.missing)  # no loading photo supplied
-    assert any("test room" in m for m in built.missing)
 
 
 def _pictures(path: Path) -> int:
@@ -229,7 +229,10 @@ def test_report_overrides_and_warnings(runs, tmp_path):
     assert "Chiller Mode – M2" in texts
     dup = make_spec(runs)
     dup.tests.append(ReportTest(str(runs["cc4_l1"])))
-    assert any("Two runs for CC4 L1" in w for w in build_report(dup, tmp_path / "d.docx").warnings)
+    assert any(
+        "Test point CC4 freezer appears twice" in w
+        for w in build_report(dup, tmp_path / "d.docx").warnings
+    )
     with pytest.raises(ValueError, match="no tests"):
         build_report(ReportSpec(product="VCC"), tmp_path / "x.docx")
     with pytest.raises(ValueError, match="not a BS EN 22041 run folder"):
@@ -331,29 +334,39 @@ def test_gui_generates_report(runs, tmp_path, monkeypatch):
     assert w.btn_run.text() == "Generate report"
     assert w.tabs.currentWidget() is w.report_results
     inputs = w.report_inputs
-    assert inputs.add_run(runs["cc4_l1"]) == "CC4 L1"
+    assert [t.point for t in inputs.tests] == list(STANDARD_POINTS)  # all four, pending
+    assert all(t.pending for t in inputs.tests)
+    assert inputs.add_run(runs["cc4_l1"]) == "CC4 freezer"
     assert inputs.product.currentText() == "VCC"  # taken from the run
-    with pytest.raises(ValueError, match="already"):
+    with pytest.raises(ValueError, match="already in the report"):
         inputs.add_run(runs["cc4_l1"])
     dialog = TestSettingsDialog(inputs.tests[0], "CC4 L1")
-    dialog.settings.item(0, 1).setText("-20")
-    dialog.room_box.setChecked(True)
-    dialog.room["lux"].setText("862")
+    assert dialog.settings.item(0, 1).text() == "-20"  # template values pre-filled
+    dialog.settings.item(0, 2).setText("-21")
     inputs.tests[0] = dialog.result_test()
+    assert inputs.tests[0].settings_test == {"set_point_c": "-21"}
+    assert inputs.tests[0].run_dir == str(runs["cc4_l1"])  # dialog keeps the run and point
     inputs.add_run(runs["cc5_l1"])
-    assert inputs.tests[1].settings_original == {"set_point_c": "-20"}  # copied, same mode
-    inputs.file_reference.setText("ADE-0003-A")
-    assert "2 test(s) ✓" in w.steps.item(0).text()
+    inputs.point_boxes["CC5 fridge"].setChecked(False)  # a three-test report
+    assert [t.point for t in inputs.tests] == ["CC4 freezer", "CC4 fridge", "CC5 freezer"]
+    inputs.file_reference.setText("ADE-7003-A")
+    assert "2 of 3 runs" in w.steps.item(0).text()
+    checklist = "\n".join(w.report_results.checklist_items())
+    assert "Climate class 4 – fridge (M): no run yet" in checklist
+    assert "✓  File reference ADE-7003-A." in checklist
     w.out_dir.setText(str(tmp_path / "out"))
 
     state = w.project_state()
-    assert state["report"]["tests"][0]["room"] == {"lux": "862"}
+    assert state["report"]["room"]["lux"] == "862"
+    assert state["report"]["tests"][1]["run_dir"] == ""
 
     w.run_pipeline()
     w.jobs.wait(120)
     app.processEvents()
     res = w.report_results
-    assert res.paths["docx"].is_file() and res.paths["docx"].name.startswith("ADE-0003-A")
+    assert res.paths["docx"].is_file() and res.paths["docx"].name.startswith("ADE-7003-A")
+    texts = _texts(res.paths["docx"])
+    assert "Chiller Mode – test pending" in texts and PENDING_TEXT in texts
     assert (res.paths["dir"] / "report.adereport").is_file()
     assert not res.open_pdf.isEnabled()
     assert any(
@@ -370,8 +383,9 @@ def test_gui_generates_report(runs, tmp_path, monkeypatch):
 
     w.report_inputs.set_spec(ReportSpec())
     w.apply_project_state(state)
-    assert w.report_inputs.file_reference.text() == "ADE-0003-A"
-    assert len(w.report_inputs.tests) == 2
+    assert w.report_inputs.file_reference.text() == "ADE-7003-A"
+    assert [t.pending for t in w.report_inputs.tests] == [False, True, False]
+    assert not w.report_inputs.point_boxes["CC5 fridge"].isChecked()
     w.close()
     app.processEvents()
 
@@ -447,3 +461,144 @@ def test_gui_remembers_people_and_bumps_revision(tmp_path):
     b.bump_revision()
     assert b.file_reference.text() == "ADE-7270-B"
     assert b.spec().change_record[-1]["change"] == "Revision B"
+
+
+def test_report_with_pending_points(runs, tmp_path):
+    spec = make_spec(runs)
+    spec.tests = [ReportTest.for_point(p) for p in STANDARD_POINTS]
+    spec.tests[0].run_dir = str(runs["cc4_l1"])
+    built = build_report(spec, tmp_path / "p.docx")
+    texts = _texts(built.path)
+    order = [t for t in texts if t.endswith("Test Results") or "Mode –" in t]
+    assert order == [
+        "Climate Class 4 Test Results",
+        "Freezer Mode – L1",
+        "Chiller Mode – test pending",
+        "Climate Class 5 Test Results",
+        "Freezer Mode – test pending",
+        "Chiller Mode – test pending",
+    ]
+    assert texts.count(PENDING_TEXT) == 3
+    tables = _tables(built.path)
+    covered = next(t for t in tables if t[0][0].startswith("Climate Class"))
+    assert covered == [
+        ["Climate Class 4", "Climate Class 5"],
+        ["L1", "L (pending)"],
+        ["M (pending)", "M (pending)"],
+    ]
+    assert sum("test not run yet" in m for m in built.missing) == 3
+    # settings tables are printed for pending points too, from the template values
+    settings = [t for t in tables if t[0][0] == "Setting"]
+    assert len(settings) == 4 and settings[1][1][2] == "3"
+    spec_t = next(t for t in tables if t[0][0].startswith("Manufacturer"))
+    assert {r[0].strip(): r[1] for r in spec_t}["Type"].startswith("Refrigerator and freezer")
+
+
+def test_point_overrides_run_classification(runs, tmp_path):
+    spec = make_spec(runs)
+    spec.tests = [ReportTest.for_point("CC5 fridge", str(runs["cc4_m1"]))]
+    built = build_report(spec, tmp_path / "o.docx")
+    assert "Climate Class 5 Test Results" in _texts(built.path)
+    assert any("reported under CC5 as chosen" in w for w in built.warnings)
+
+
+def test_tables_are_full_grids_kept_together(runs, tmp_path):
+    from docx.oxml.ns import qn
+
+    built = build_report(make_spec(runs), tmp_path / "g.docx")
+    doc = docx.Document(str(built.path))
+    grids = 0
+    for t in doc.tables:
+        borders = t._tbl.find(qn("w:tblPr") + "/" + qn("w:tblBorders"))
+        if borders is None:
+            continue  # appendix/about tables the generator does not touch
+        grids += 1
+        sides = {c.tag.split("}")[1]: c.get(qn("w:val")) for c in borders}
+        expected = ("top", "left", "bottom", "right", "insideH", "insideV")
+        assert sides == dict.fromkeys(expected, "single")
+        assert not list(t._tbl.iter(qn("w:tcBorders")))
+        rows = t._tbl.findall(qn("w:tr"))
+        assert all(r.find(qn("w:trPr") + "/" + qn("w:cantSplit")) is not None for r in rows)
+    assert grids >= 20
+    spec_t = next(t for t in doc.tables if t.rows[0].cells[0].text.strip() == "Manufacturer")
+    assert len(spec_t._tbl.tblGrid.findall(qn("w:gridCol"))) == 2
+
+
+def test_cover_values_share_one_tab_stop(runs, tmp_path):
+    from docx.oxml.ns import qn
+
+    from ade_insight.report.docx_report import COVER_TAB_TWIPS
+
+    built = build_report(make_spec(runs), tmp_path / "c.docx")
+    doc = docx.Document(str(built.path))
+    labels = ("This document has been prepared", "Checked as a final", "Date of", "File reference")
+    lines = [p for p in doc.paragraphs[:20] if p.text.strip().startswith(labels)]
+    assert len(lines) == 6
+    for p in lines:
+        stops = [t.get(qn("w:pos")) for t in p._p.iter(qn("w:tab")) if t.get(qn("w:pos"))]
+        assert stops == [str(COVER_TAB_TWIPS)], p.text
+        assert p.text.count("\t") == 1
+    checked = "Checked as a final copy by:\tLisa Huggins (Engineering & Compliance Manager)"
+    assert lines[2].text == checked
+
+
+def test_spec_room_and_points_round_trip(tmp_path):
+    from ade_insight.report.spec import ROOM_DEFAULTS
+
+    spec = ReportSpec(product="VLS", tests=[ReportTest.for_point("CC4 freezer")])
+    spec.room["lux"] = "900"
+    again = load_report_spec(save_report_spec(tmp_path / "r", spec))
+    assert again == spec and again.tests[0].pending
+    legacy = ReportSpec.from_dict({"tests": [{"run_dir": "x", "room": {"lux": "700"}}]})
+    assert legacy.room == {"lux": "700"}
+    assert ReportSpec.from_dict({}).room == ROOM_DEFAULTS
+
+
+def test_checklist_guides_a_new_report(runs):
+    from ade_insight.report.checklist import DONE, TODO, report_checklist
+
+    blank = report_checklist(ReportSpec(tests=[ReportTest.for_point(p) for p in STANDARD_POINTS]))
+    texts = [i.text for i in blank]
+    assert any(t.startswith("Choose the product") for t in texts)
+    assert any("next free ADE number" in t for t in texts)
+    assert sum("no run yet" in t for t in texts) == 4
+    assert blank[0].state == TODO  # problems and to-dos first
+    full = report_checklist(make_spec(runs))
+    assert not any("Choose the product" in i.text for i in full)
+    assert any(i.state == DONE and "(CC4 L1)" in i.text for i in full)
+
+
+def test_gui_points_and_unclassified_run(runs, tmp_path):
+    pytest.importorskip("PySide6.QtWidgets")
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from ade_insight.gui.report_panel import ReportInputs, RoomDialog, UnclassifiedRun
+
+    QApplication.instance() or QApplication([])
+    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp_path / "settings"))
+    told = []
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(QMessageBox, "information", lambda *a, **k: told.append(a))
+    odd = fake_run(tmp_path, "odd", climate=None, food="M1", freezer=False)
+    inputs = ReportInputs()
+    with pytest.raises(UnclassifiedRun) as e:
+        inputs.add_run(odd)
+    assert e.value.points == ["CC4 fridge", "CC5 fridge"]  # same mode only
+    assert inputs.add_run(odd, point="CC4 fridge") == "CC4 fridge"
+    with pytest.raises(ValueError, match="already has"):
+        inputs.add_run(runs["cc4_m1"])
+    with pytest.raises(ValueError, match="is a fridge test"):
+        inputs.add_run(runs["cc4_m1"], point="CC5 freezer")
+    inputs.clear_run(1)
+    assert inputs.tests[1].pending and inputs.add_run(runs["cc4_m1"]) == "CC4 fridge"
+    inputs.point_boxes["CC4 fridge"].setChecked(False)  # has a run: refused, with a message
+    assert inputs.point_boxes["CC4 fridge"].isChecked() and told
+    dialog = RoomDialog(inputs.room)
+    dialog.edits["lux"].setText("900")
+    inputs.room = dialog.room()
+    assert inputs.spec().room["lux"] == "900"
+    monkey.undo()

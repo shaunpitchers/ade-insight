@@ -30,7 +30,17 @@ from ade_insight.report.results import (
     load_test_results,
     order_tests,
 )
-from ade_insight.report.spec import ROOM_ROWS, SETTINGS_ROWS, ReportSpec
+from ade_insight.report.spec import (
+    DEFAULT_SETTINGS,
+    DEFAULT_TEST_NOTE,
+    FILE_REF_RE,
+    ROOM_DEFAULTS,
+    ROOM_ROWS,
+    SETTINGS_ROWS,
+    ReportSpec,
+    ReportTest,
+    parse_point,
+)
 
 DEFAULT_TEMPLATE = Path(__file__).parent / "templates" / "iso22041_report.docx"
 FIGURE_WIDTH = Mm(150)
@@ -38,7 +48,6 @@ FIGURE_WIDTH = Mm(150)
 # the report is generated (insert_loaded_photo).
 PHOTO_BOOKMARK = "ADE_LOADED_CABINET_PHOTO"
 PHOTO_CAPTION = "Photograph of the loaded cabinet."
-FILE_REF_RE = re.compile(r"ADE-7\d{3}-[A-Z]")
 
 
 @dataclass
@@ -231,6 +240,78 @@ def ensure_cols(table: Table, n: int) -> None:
             tr.remove(tc)
 
 
+_BORDER_SIDES = ("top", "left", "bottom", "right", "insideH", "insideV")
+
+
+def _sub(parent: Any, tag: str) -> Any:
+    el = parent.find(qn(tag))
+    if el is None:
+        el = parent.makeelement(qn(tag), {})
+        parent.append(el)
+    return el
+
+
+def normalise_table(tbl: Any) -> None:
+    """Full single-line grid kept on one page.
+
+    The template's tables mix a horizontal-lines style with per-cell borders (some 'nil'), so
+    header cells lose their left/top edge, and short tables split across pages. Here every edge
+    is drawn by the table itself, rows don't split, rows stay with the next row (keeps the table
+    together and with its caption), the header row repeats, and justified cell text is left
+    aligned.
+    """
+    tbl_pr = tbl.find(qn("w:tblPr"))
+    ind = tbl_pr.find(qn("w:tblInd"))
+    if ind is not None and int(ind.get(qn("w:w"), "0") or 0) < 0:
+        ind.set(qn("w:w"), "0")
+    old = tbl_pr.find(qn("w:tblBorders"))
+    if old is not None:
+        tbl_pr.remove(old)
+    borders = tbl_pr.makeelement(qn("w:tblBorders"), {})
+    for side in _BORDER_SIDES:
+        borders.append(
+            borders.makeelement(
+                qn(f"w:{side}"),
+                {qn("w:val"): "single", qn("w:sz"): "4", qn("w:space"): "0", qn("w:color"): "auto"},
+            )
+        )
+    # schema order: borders come after tblW/jc/tblCellSpacing/tblInd, before shd/layout/margins
+    later = [qn(f"w:{t}") for t in ("shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption")]
+    anchor = next((c for c in tbl_pr if c.tag in later), None)
+    if anchor is not None:
+        anchor.addprevious(borders)
+    else:
+        tbl_pr.append(borders)
+    for tc_borders in list(tbl.iter(qn("w:tcBorders"))):
+        tc_borders.getparent().remove(tc_borders)
+    rows = tbl.findall(qn("w:tr"))
+    for i, tr in enumerate(rows):
+        tr_pr = tr.find(qn("w:trPr"))
+        if tr_pr is None:
+            tr_pr = tr.makeelement(qn("w:trPr"), {})
+            tr.insert(0 if tr.find(qn("w:tblPrEx")) is None else 1, tr_pr)
+        _sub(tr_pr, "w:cantSplit")
+        if i == 0:
+            _sub(tr_pr, "w:tblHeader")
+        for p in tr.iter(qn("w:p")):
+            ppr = p.find(qn("w:pPr"))
+            if ppr is None:
+                ppr = p.makeelement(qn("w:pPr"), {})
+                p.insert(0, ppr)
+            jc = ppr.find(qn("w:jc"))
+            if jc is not None and jc.get(qn("w:val")) in ("both", "distribute"):
+                jc.set(qn("w:val"), "left")
+            if i < len(rows) - 1 and ppr.find(qn("w:keepNext")) is None:
+                ppr.insert(
+                    1 if ppr.find(qn("w:pStyle")) is not None else 0,
+                    ppr.makeelement(qn("w:keepNext"), {}),
+                )
+
+
+def keep_with_next(p: Paragraph) -> None:
+    p.paragraph_format.keep_with_next = True
+
+
 # ---------------------------------------------------------------- template parts
 class _Template:
     """Prototype elements captured from the template body before it is cleared."""
@@ -361,7 +442,15 @@ class _Writer:
         self.para(self.tpl.text, text)
 
     def table(self, proto: Any) -> Table:
-        return Table(self._emit(copy.deepcopy(proto)), self.doc._body)
+        el = copy.deepcopy(proto)
+        normalise_table(el)
+        return Table(self._emit(el), self.doc._body)
+
+    def caption(self, proto: Any, text: str) -> Paragraph:
+        """Table caption/title: stays on the page of the table below it."""
+        p = self.para(proto, text)
+        keep_with_next(p)
+        return p
 
     def next_table(self) -> int:
         self.table_no += 1
@@ -409,7 +498,7 @@ def _test_dates(tests: list[TestResults]) -> str:
     return f"{days[0]:%d/%m/%Y} – {days[-1]:%d/%m/%Y}"
 
 
-def _cabinet_type(tests: list[TestResults]) -> str:
+def _cabinet_type(tests: list[TestResults]) -> str:  # planned tests count too
     kinds = {t.cabinet_class for t in tests}
     if {"freezer", "fridge"} <= kinds:
         return "Refrigerator and freezer –\ntested in both fridge & freezer mode"
@@ -417,7 +506,11 @@ def _cabinet_type(tests: list[TestResults]) -> str:
 
 
 def _fill_cover(
-    doc: DocxDocument, spec: ReportSpec, tests: list[TestResults], missing: list[str]
+    doc: DocxDocument,
+    spec: ReportSpec,
+    tests: list[TestResults],
+    done: list[TestResults],
+    missing: list[str],
 ) -> None:
     paras = doc.paragraphs
     old_title = next((p.text.strip() for p in paras if p.text.strip()), "")
@@ -449,16 +542,20 @@ def _fill_cover(
         "This document has been prepared for:": spec.prepared_for,
         "This document has been prepared by:": spec.prepared_by,
         "Checked as a final copy by:": spec.checked_by,
-        "Date of test:": _test_dates(tests),
+        "Date of test:": _test_dates(done),
         "Date of latest revision:": spec.revision_date or today,
         "File reference number:": spec.file_reference,
     }
+    name_rpr = None  # "Checked by" takes the "Prepared by" name style (its own is a FILLIN prompt)
     for label, value in values.items():
         if not value:
             missing.append(f"Cover: {label.rstrip(':')}")
         for p in paras:
             if re.sub(r"\s+", "", p.text).startswith(re.sub(r"\s+", "", label)):
-                set_labelled(p, label, value)
+                use = name_rpr if label.startswith("Checked") else None
+                got = align_cover_line(p, label, value, use)
+                if label.endswith("prepared by:"):
+                    name_rpr = got
                 break
     for section in doc.sections:
         for part in (
@@ -474,6 +571,7 @@ def _fill_cover(
     for t in doc.tables:
         cells = [c.text.strip() for c in t.rows[0].cells]
         if cells[:1] == ["Date"] and "Change" in cells:
+            normalise_table(t._tbl)
             if spec.change_record:
                 ensure_rows(t, 1 + len(spec.change_record))
                 for row, rec in zip(t.rows[1:], spec.change_record, strict=True):
@@ -482,6 +580,58 @@ def _fill_cover(
                     for tc, text in zip(tcs, texts, strict=False):
                         set_cell(_Cell(tc, t), text)
             break
+
+
+COVER_TAB_TWIPS = 4680  # 3.25 in, past the longest label: every value starts here
+
+
+def align_cover_line(
+    p: Paragraph, label: str, value: str, value_rpr: Any | None = None
+) -> Any | None:
+    """Rewrite a cover line as 'label <tab> value' on one tab stop.
+
+    The template lines it with spaces, centre tabs and fields (AUTHOR, FILLIN, SAVEDATE,
+    KEYWORDS), so values start in different places. The label and value keep the template's
+    formatting; the value is written as text (the generator sets it).
+    """
+    text_runs = [r for r in p.runs if not _is_field_run(r) and r.text.strip()]
+    if not text_runs:
+        set_labelled(p, label, value)
+        return None
+    label_rpr = text_runs[0]._r.find(qn("w:rPr"))
+    if value_rpr is None and len(text_runs) > 1:
+        value_rpr = text_runs[-1]._r.find(qn("w:rPr"))
+    value_rpr = copy.deepcopy(value_rpr) if value_rpr is not None else None
+    for child in list(p._p):
+        if child.tag != qn("w:pPr"):
+            p._p.remove(child)
+    ppr = p._p.get_or_add_pPr()
+    for old in ppr.findall(qn("w:tabs")) + ppr.findall(qn("w:ind")):
+        ppr.remove(old)
+    tabs = ppr.makeelement(qn("w:tabs"), {})
+    tabs.append(
+        tabs.makeelement(qn("w:tab"), {qn("w:val"): "left", qn("w:pos"): str(COVER_TAB_TWIPS)})
+    )
+    ind = ppr.makeelement(
+        qn("w:ind"), {qn("w:left"): str(COVER_TAB_TWIPS), qn("w:hanging"): str(COVER_TAB_TWIPS)}
+    )
+    # schema order inside pPr: ... tabs ... spacing, ind ...; place both before jc/rPr if present
+    anchor = next((c for c in ppr if c.tag in (qn("w:spacing"), qn("w:jc"), qn("w:rPr"))), None)
+    if anchor is not None:
+        anchor.addprevious(tabs)
+    else:
+        ppr.append(tabs)
+    spacing = ppr.find(qn("w:spacing"))
+    (spacing.addnext if spacing is not None else tabs.addnext)(ind)
+    for text, rpr in ((label, label_rpr), ("\t", label_rpr), (value, value_rpr)):
+        run = p.add_run()
+        if rpr is not None:
+            run._r.insert(0, copy.deepcopy(rpr))
+        if text == "\t":
+            run._r.append(run._r.makeelement(qn("w:tab"), {}))
+        else:
+            set_run_text(run, text)
+    return value_rpr
 
 
 def _spec_table(w: _Writer, spec: ReportSpec, tests: list[TestResults], missing: list[str]) -> None:
@@ -511,6 +661,20 @@ def _spec_table(w: _Writer, spec: ReportSpec, tests: list[TestResults], missing:
         else "",
     }
     t = w.table(w.tpl.t_spec)
+    # The template carries two empty, borderless columns: drop them and give their width to the
+    # value column so long values (type, dimensions) wrap inside the table.
+    grid = t._tbl.tblGrid.findall(qn("w:gridCol"))
+    total = sum(int(g.get(qn("w:w"), "0") or 0) for g in grid)
+    ensure_cols(t, 2)
+    first = int(t._tbl.tblGrid.findall(qn("w:gridCol"))[0].get(qn("w:w"), "0") or 0)
+    if total > first:
+        t._tbl.tblGrid.findall(qn("w:gridCol"))[1].set(qn("w:w"), str(total - first))
+        for tr in t._tbl.findall(qn("w:tr")):
+            tcs = tr.findall(qn("w:tc"))
+            tc_w = tcs[1].find(qn("w:tcPr") + "/" + qn("w:tcW")) if len(tcs) > 1 else None
+            if tc_w is not None:
+                tc_w.set(qn("w:w"), str(total - first))
+                tc_w.set(qn("w:type"), "dxa")
     for row in t.rows:
         key = row.cells[0].text.strip()
         if key in values:
@@ -520,8 +684,8 @@ def _spec_table(w: _Writer, spec: ReportSpec, tests: list[TestResults], missing:
 
 
 def _covered_table(w: _Writer, tests: list[TestResults]) -> None:
-    classes = sorted({t.climate_class for t in tests if t.climate_class})
-    per_class = {c: [t.food_class or "" for t in tests if t.climate_class == c] for c in classes}
+    per_class = _covered_classes(tests)
+    classes = list(per_class)
     n_rows = max((len(v) for v in per_class.values()), default=0)
     t = w.table(w.tpl.t_covered)
     ensure_cols(t, max(len(classes), 1))
@@ -533,6 +697,17 @@ def _covered_table(w: _Writer, tests: list[TestResults]) -> None:
             set_cell(t.cell(1 + i, j), foods[i] if i < len(foods) else "")
 
 
+def _covered_classes(tests: list[TestResults]) -> dict[str, list[str]]:
+    classes = sorted({t.climate_class for t in tests if t.climate_class})
+    return {c: [t.covered_label for t in tests if t.climate_class == c] for c in classes}
+
+
+PENDING_TEXT = (
+    "This test has not been completed yet. Its results will be added in a later revision of "
+    "this report."
+)
+
+
 def _write_test(
     w: _Writer,
     spec: ReportSpec,
@@ -542,8 +717,13 @@ def _write_test(
     first_in_class: bool,
     first_overall: bool,
     missing: list[str],
+    warnings: list[str],
 ) -> None:
-    label = f"{res.climate_class} {res.food_class}"
+    label = (
+        f"{res.climate_class} {res.cabinet_class} (pending)"
+        if res.pending
+        else f"{res.climate_class} {res.food_class}"
+    )
     w.h2(res.mode_title)
     w.h3("Test methods")
     w.text("Details of the sections within the standard to which the test complies.")
@@ -560,7 +740,8 @@ def _write_test(
         set_cell(t.cell(1, 1), f"{nominal[0]:g} | {nominal[0] * 1.8 + 32:g}")
         set_cell(t.cell(2, 1), f"{nominal[1]:g}")
 
-    if entry.room:
+    if first_overall:  # one test room table per report (same room set-up for every test)
+        room = spec.room or next((t.room for t in spec.tests if t.room), None) or ROOM_DEFAULTS
         w.h3("Preparation of test cabinet")
         t = w.table(w.tpl.t_room)
         by_label = {lbl: (key, kind) for key, lbl, _unit, kind in ROOM_ROWS}
@@ -568,15 +749,20 @@ def _write_test(
             hit = by_label.get(row.cells[0].text.strip())
             if hit:
                 key, kind = hit
-                value = entry.room.get(key, "")
-                set_cell(row.cells[2], mm_in(value) if kind == "mm" and value != "" else str(value))
+                value = str(room.get(key, ""))
+                set_cell(row.cells[2], mm_in(value) if kind == "mm" and value != "" else value)
                 if value == "":
-                    missing.append(f"{label}: test room — {row.cells[0].text.strip()}")
+                    missing.append(f"Test room preparation: {row.cells[0].text.strip()}")
 
     w.h3("Cabinet settings for the tests")
     t = w.table(w.tpl.t_settings)
-    if entry.test_settings_note:
-        set_cell(t.cell(0, 3), f"Test settings. {entry.test_settings_note}")
+    mode = res.cabinet_class if res.cabinet_class in DEFAULT_SETTINGS else "fridge"
+    settings, note = entry.settings_original, entry.test_settings_note
+    if not settings:
+        settings, note = DEFAULT_SETTINGS[mode], note or DEFAULT_TEST_NOTE[mode]
+        warnings.append(f"{label}: cabinet settings not entered; the template values were used.")
+    if note:
+        set_cell(t.cell(0, 3), f"Test settings. {note}")
     else:
         set_cell(t.cell(0, 3), "Test settings.")
     by_label = {lbl: key for key, lbl, _unit in SETTINGS_ROWS}
@@ -584,7 +770,7 @@ def _write_test(
         key = by_label.get(row.cells[0].text.strip())
         if key is None:
             continue
-        original = str(entry.settings_original.get(key, ""))
+        original = str(settings.get(key, ""))
         test = str(entry.settings_test.get(key, "") or original)
         set_cell(row.cells[2], original)
         set_cell(row.cells[3], test)
@@ -599,6 +785,12 @@ def _write_test(
             missing,
         )
         w.figure(spec.loading_photo, PHOTO_CAPTION, missing, bookmark=PHOTO_BOOKMARK)
+
+    if res.pending:
+        w.h3("Test results")
+        w.text(PENDING_TEXT)
+        missing.append(f"{label}: test not run yet — add its run folder and regenerate.")
+        return
 
     w.h3("Stable conditions")
     w.text(
@@ -635,7 +827,7 @@ def _write_test(
     )
 
     w.h3("Average, minimum and maximum Test Simulators temperatures")
-    w.para(
+    w.caption(
         w.tpl.table_title,
         f"Table {w.next_table()}. Average, minimum and maximum Test Simulators temperatures "
         "in the cabinet.",
@@ -652,7 +844,9 @@ def _write_test(
     w.h3("Ambient conditions")
     cond = f" ({nominal[0]:g}°C, {nominal[1]:g}% relative humidity)" if nominal else ""
     w.figure(res.plots.get("ambient"), f"Ambient conditions during the test{cond}.", missing)
-    w.para(w.tpl.caption, f"Table {w.next_table()}. Dry Bulb Vertical Gradient – section 5.3.2.3.3")
+    w.caption(
+        w.tpl.caption, f"Table {w.next_table()}. Dry Bulb Vertical Gradient – section 5.3.2.3.3"
+    )
     g = res.gradient
     t = w.table(w.tpl.t_gradient)
     set_cell(t.cell(1, 1), c_f(res.ambient_temp_c))
@@ -753,6 +947,27 @@ def insert_loaded_photo(docx: str | Path, image: str | Path, out: str | Path | N
     return target_path
 
 
+def _resolve_test(entry: ReportTest) -> TestResults:
+    """Results for a test point: the run's, with the point/overrides applied, or a placeholder."""
+    point = entry.point
+    if entry.pending:
+        if not point:
+            raise ValueError("A test has neither a run folder nor a test point.")
+        cc, mode = parse_point(point)
+        return TestResults.placeholder(entry.climate_class or cc, mode)
+    res = load_test_results(entry.run_dir)
+    res.original_climate = res.climate_class
+    if point:
+        cc, mode = parse_point(point)
+        res.climate_class = cc
+        res.cabinet_class = res.cabinet_class or mode
+    if entry.climate_class:
+        res.climate_class = entry.climate_class
+    if entry.food_class:
+        res.food_class = entry.food_class
+    return res
+
+
 def build_report(
     spec: ReportSpec, out_path: str | Path, *, template: str | Path | None = None
 ) -> ReportBuild:
@@ -760,16 +975,10 @@ def build_report(
         raise ValueError("The report has no tests: add at least one BS EN 22041 run folder.")
     if spec.product and spec.product not in PRODUCTS:
         raise ValueError(f"Unknown product '{spec.product}' (known: {', '.join(PRODUCTS)}).")
-    pairs = []
-    for t in spec.tests:
-        res = load_test_results(t.run_dir)
-        if t.climate_class:
-            res.climate_class = t.climate_class
-        if t.food_class:
-            res.food_class = t.food_class
-        pairs.append((t, res))
+    pairs = [(t, _resolve_test(t)) for t in spec.tests]
     ordered = order_tests([r for _, r in pairs])
     entries = {id(r): e for e, r in pairs}
+    done = [r for r in ordered if not r.pending]
     missing: list[str] = []
     warnings: list[str] = []
     if spec.file_reference and not FILE_REF_RE.fullmatch(spec.file_reference):
@@ -777,25 +986,39 @@ def build_report(
             f"File reference '{spec.file_reference}' is not in the form ADE-7nnn-A "
             "(test reports are numbered in the 7000s, with a revision letter)."
         )
-    for r in ordered:
+    for e, r in pairs:
+        if r.pending:
+            continue
         name = r.run_dir.name
         if not r.climate_class:
-            warnings.append(f"Run {name}: climate class not met/unknown — section titled '?'.")
+            warnings.append(
+                f"Run {name}: climate class not met/unknown — section titled '?'. Put the run "
+                "in a test point to say where it belongs."
+            )
+        elif r.original_climate != r.climate_class:
+            warnings.append(
+                f"Run {name}: the analysis found "
+                f"{r.original_climate or 'no climate class (room conditions out of tolerance)'}; "
+                f"it is reported under {r.climate_class} as chosen. Check this is intended."
+            )
         run_product = (r.product or {}).get("name")
         if spec.product and run_product and run_product != spec.product:
             warnings.append(f"Run {name} was analysed as {run_product}, report is {spec.product}.")
         warnings += [f"Run {name}: {w}" for w in (r.calibration or {}).get("warnings") or []]
-    seen = {}
+    seen: dict[str, str] = {}
     for r in ordered:
-        key = (r.climate_class, r.food_class)
+        key = r.point
+        label = "pending" if r.pending else r.run_dir.name
         if key in seen:
-            warnings.append(f"Two runs for {key[0]} {key[1]}: {seen[key]} and {r.run_dir.name}.")
-        seen[key] = r.run_dir.name
+            warnings.append(f"Test point {key} appears twice: {seen[key]} and {label}.")
+        seen[key] = label
+    if not done:
+        warnings.append("No test runs yet: the report is an outline with every test pending.")
 
     doc = Document(str(template or DEFAULT_TEMPLATE))
     tpl = _Template(doc)
     mark_toc_dirty(doc)
-    _fill_cover(doc, spec, ordered, missing)
+    _fill_cover(doc, spec, ordered, done, missing)
     for el in tpl.body_range:
         el.getparent().remove(el)
 
@@ -814,7 +1037,7 @@ def build_report(
         )
     if not spec.description:
         missing.append("Introduction: product description")
-    w.para(tpl.caption, f"Table {w.next_table()}. Tests covered.")
+    w.caption(tpl.caption, f"Table {w.next_table()}. Tests covered.")
     _covered_table(w, ordered)
 
     w.h1("Summary")
@@ -838,6 +1061,7 @@ def build_report(
                 first_in_class=i == 0,
                 first_overall=first_overall,
                 missing=missing,
+                warnings=warnings,
             )
             first_overall = False
     _outside(w, spec, missing)
