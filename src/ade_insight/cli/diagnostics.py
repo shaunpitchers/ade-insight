@@ -154,6 +154,18 @@ def system(
     probe_calibration: Path | None = typer.Option(
         None, "--probe-calibration", exists=True, help="Calibration CSV: probe, reading, reference"
     ),
+    calibration_workbook: Path | None = typer.Option(
+        None, "--calibration-workbook", exists=True, help="Annual calibration workbook (.xlsx)"
+    ),
+    chamber: str | None = typer.Option(
+        None, "--chamber", help="Test chamber ID (1, 2, 3): selects the workbook sheet"
+    ),
+    probe_id: list[str] | None = typer.Option(
+        None, "--probe-id", help="Probe ID for a column: COLUMN=TeNNN. Repeatable."
+    ),
+    probe_map: Path | None = typer.Option(
+        None, "--probe-map", exists=True, help="CSV of column, probe ID"
+    ),
     probe_offset: list[str] | None = typer.Option(
         None, "--probe-offset", help="Manual offset PROBE=K or PROBE=K:TOLERANCE. Repeatable."
     ),
@@ -183,7 +195,14 @@ def system(
     )
 
     try:
-        calibration = calibration_from_options(probe_calibration, probe_offset)
+        calibration = calibration_from_options(
+            probe_calibration,
+            probe_offset,
+            workbook=calibration_workbook,
+            chamber=chamber,
+            probe_map=probe_id,
+            probe_map_file=probe_map,
+        )
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     temps, _ = parse_temp_rh_csv(temp_csv)

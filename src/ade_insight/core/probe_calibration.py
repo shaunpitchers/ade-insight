@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-DEFAULT_TOLERANCE_K = 0.5
+from ade_insight.core.calibration_workbook import (
+    ADANDE_PROBE_LIMIT_K,
+    ChamberCalibration,
+    calibration_age_warnings,
+    load_calibration_workbook,
+    probe_assessment,
+)
+
+DEFAULT_TOLERANCE_K = ADANDE_PROBE_LIMIT_K
 
 
 @dataclass(frozen=True)
@@ -39,18 +47,24 @@ class ProbeCalibration:
 
 @dataclass
 class CalibrationSet:
+    """Corrections to apply (`probes`) plus, optionally, the chamber's annual calibration and
+    the map from temperature-file columns to probe IDs (Te001…), used for limits and warnings
+    only: the logger has already applied the annual correction."""
+
     probes: dict[str, ProbeCalibration] = field(default_factory=dict)
     source_file: str | None = None
+    chamber: ChamberCalibration | None = None
+    probe_map: dict[str, str] = field(default_factory=dict)  # column -> probe ID
 
     def __bool__(self) -> bool:
-        return bool(self.probes)
+        return bool(self.probes) or self.chamber is not None or bool(self.probe_map)
 
     def with_manual(self, manual: list[ProbeCalibration]) -> CalibrationSet:
         """Manual overrides replace any certificate correction for the same probe."""
         probes = dict(self.probes)
         for cal in manual:
             probes[cal.probe] = cal
-        return CalibrationSet(probes, self.source_file)
+        return replace(self, probes=probes)
 
 
 def manual_offset(
@@ -59,6 +73,11 @@ def manual_offset(
     """A manual per-probe offset. Raises ValueError if it exceeds the probe tolerance."""
     if tolerance_k <= 0:
         raise ValueError(f"Probe {probe}: tolerance must be greater than 0 K.")
+    if tolerance_k > ADANDE_PROBE_LIMIT_K + 1e-9:
+        raise ValueError(
+            f"Probe {probe}: tolerance ±{tolerance_k:g} K is wider than the ±"
+            f"{ADANDE_PROBE_LIMIT_K:g} K maximum for Pt100 probes."
+        )
     if abs(offset_k) > tolerance_k + 1e-9:
         raise ValueError(
             f"Probe {probe}: offset {offset_k:+.2f} K is outside its ±{tolerance_k:g} K tolerance."
@@ -135,6 +154,8 @@ def load_calibration_csv(path: str | Path) -> CalibrationSet:
 class CalibrationReport:
     applied: list[dict[str, Any]]
     warnings: list[str]
+    chamber: dict[str, Any] | None = None  # calibration document, chamber, date
+    probes: list[dict[str, Any]] = field(default_factory=list)  # chamber probe assessments
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -149,6 +170,7 @@ def apply_calibration(
     out = df.copy()
     applied: list[dict[str, Any]] = []
     warnings: list[str] = []
+    chamber_info, assessed = _assess_chamber(df, calibration, warnings)
     for probe, cal in calibration.probes.items():
         if probe not in out.columns:
             warnings.append(
@@ -195,15 +217,69 @@ def apply_calibration(
                 "offset_mean_k": float(np.mean(valid)) if len(valid) else None,
             }
         )
-    return out, CalibrationReport(applied, warnings)
+    return out, CalibrationReport(applied, warnings, chamber_info, assessed)
+
+
+def _assess_chamber(
+    df: pd.DataFrame, calibration: CalibrationSet, warnings: list[str]
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    cal = calibration.chamber
+    if cal is None:
+        if calibration.probe_map:
+            warnings.append("Probe IDs were given but no calibration workbook/chamber was loaded.")
+        return None, []
+    start = None
+    if "time" in df.columns and len(df):
+        t = pd.to_datetime(df["time"], errors="coerce").dropna()
+        start = t.min().floor("s").to_pydatetime() if len(t) else None
+    warnings.extend(calibration_age_warnings(cal, start))
+    info = {
+        "document": cal.document,
+        "file": cal.file_name,
+        "chamber": cal.chamber,
+        "date": cal.date.strftime("%m-%y") if cal.date else None,
+        "label": cal.label,
+        "mapped_probes": len(calibration.probe_map),
+    }
+    if not calibration.probe_map:
+        warnings.append(
+            f"Calibration {cal.label} loaded but no probe IDs assigned to the temperature "
+            "columns, so no per-probe limits could be checked."
+        )
+        return info, []
+    assessed = []
+    for column, pid in calibration.probe_map.items():
+        if column not in df.columns:
+            warnings.append(f"Probe ID {pid}: column '{column}' is not in the temperature file.")
+            continue
+        rec = cal.probes.get(pid)
+        if rec is None:
+            warnings.append(f"Probe ID {pid} ({column}) is not in {cal.label}.")
+            continue
+        values = pd.to_numeric(df[column], errors="coerce")
+        mean = float(values.mean()) if values.notna().any() else None
+        entry = probe_assessment(rec, column, mean)
+        warnings.extend(entry["warnings"])
+        assessed.append(entry)
+    return info, assessed
 
 
 def format_calibration_lines(report: dict[str, Any] | None) -> list[str]:
     """Human-readable block for the top of a summary."""
-    if not report or not report.get("applied"):
+    if not report or not (report.get("applied") or report.get("chamber") or report.get("warnings")):
         return []
-    lines = ["Probe calibration applied (all results below use corrected temperatures)"]
-    for a in report["applied"]:
+    lines: list[str] = []
+    chamber = report.get("chamber")
+    if chamber:
+        lines.append(
+            f"Probe calibration: {chamber['label']} (corrections already applied in the logger; "
+            "residual errors below, + = reads warm)"
+        )
+        for p in report.get("probes", []):
+            lines.append(_format_probe(p))
+    if report.get("applied"):
+        lines.append("Corrections applied (all results below use corrected temperatures)")
+    for a in report.get("applied", []):
         lo, hi = a.get("offset_min_k"), a.get("offset_max_k")
         if lo is None:
             offset = "no data"
@@ -218,8 +294,49 @@ def format_calibration_lines(report: dict[str, Any] | None) -> list[str]:
             origin = f"certificate {' '.join(parts)}".strip() + f", {a['points']} point(s)"
         tol = f", tolerance ±{a['tolerance_k']:g} K" if a.get("tolerance_k") is not None else ""
         lines.append(f"- {a['probe']}: {offset} — {origin}{tol}")
+    if not lines:
+        lines.append("Probe calibration")
     lines += [f"- WARNING: {w}" for w in report.get("warnings", [])]
     return lines
+
+
+def _format_probe(p: dict[str, Any]) -> str:
+    name = f"- {p['probe']} = {p['probe_id']}: "
+    if p.get("fault"):
+        return name + f"FAULTY at calibration ({p['fault']})"
+    parts = [p.get("status") or "no status"]
+    if p.get("error_after_k") is not None:
+        parts.append(f"max error after calibration {p['error_after_k']:.2f} K")
+    res = p.get("residual_at_test_k")
+    if res is not None:
+        parts.append(
+            f"≈{res:+.2f} K at test mean {p['test_mean_c']:.1f} °C "
+            f"(nearest check point {p['nearest_check_c']:g} °C)"
+        )
+    if p.get("second_rate"):
+        parts.append("2nd rate")
+    return name + ", ".join(parts)
+
+
+def load_probe_map(path: str | Path) -> dict[str, str]:
+    """Probe map CSV: temperature-file column, probe ID (header row optional)."""
+    df = pd.read_csv(Path(path), header=None, dtype=str, encoding="utf-8-sig").dropna(how="all")
+    if len(df.columns) < 2:
+        raise ValueError(f"Probe map {path}: needs two columns (column, probe ID).")
+    first = [str(v).strip().lower() for v in df.iloc[0, :2]]
+    if "probe" in first[1] or "column" in first[0] or "channel" in first[0]:
+        df = df.iloc[1:]
+    return {
+        str(c).strip(): str(p).strip()
+        for c, p in zip(df.iloc[:, 0], df.iloc[:, 1], strict=True)
+        if pd.notna(c) and pd.notna(p) and str(p).strip()
+    }
+
+
+def save_probe_map(path: str | Path, probe_map: dict[str, str]) -> None:
+    pd.DataFrame({"column": list(probe_map), "probe_id": list(probe_map.values())}).to_csv(
+        Path(path), index=False
+    )
 
 
 def calibration_from_options(
@@ -227,9 +344,27 @@ def calibration_from_options(
     offsets: list[str] | None,
     *,
     tolerance_k: float = DEFAULT_TOLERANCE_K,
+    workbook: str | Path | None = None,
+    chamber: str | None = None,
+    probe_map: list[str] | None = None,
+    probe_map_file: str | Path | None = None,
 ) -> CalibrationSet | None:
-    """CLI helper. Offsets as 'PROBE=OFFSET' or 'PROBE=OFFSET:TOLERANCE' (K)."""
+    """CLI helper. Offsets as 'PROBE=OFFSET' or 'PROBE=OFFSET:TOLERANCE' (K); probe IDs as
+    'COLUMN=TeNNN' and/or a map file; the workbook needs the chamber ID."""
     base = load_calibration_csv(calibration_file) if calibration_file else CalibrationSet()
+    if workbook is not None:
+        if not chamber:
+            raise ValueError("A calibration workbook needs the chamber ID (1, 2 or 3).")
+        base.chamber = load_calibration_workbook(workbook, chamber)
+    elif chamber:
+        raise ValueError("A chamber ID was given without a calibration workbook.")
+    mapping = load_probe_map(probe_map_file) if probe_map_file else {}
+    for spec in probe_map or []:
+        column, sep, pid = spec.rpartition("=")
+        if not sep or not column.strip() or not pid.strip():
+            raise ValueError(f"Probe ID '{spec}': use COLUMN=TeNNN.")
+        mapping[column.strip()] = pid.strip()
+    base.probe_map = mapping
     manual = []
     for spec in offsets or []:
         probe, sep, value = spec.rpartition("=")

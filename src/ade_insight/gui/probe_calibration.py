@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -22,12 +23,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ade_insight.core.calibration_workbook import (
+    ChamberCalibration,
+    load_calibration_workbook,
+    workbook_chambers,
+)
 from ade_insight.core.probe_calibration import (
     DEFAULT_TOLERANCE_K,
     CalibrationSet,
     ProbeCalibration,
     load_calibration_csv,
+    load_probe_map,
     manual_offset,
+    save_probe_map,
 )
 
 
@@ -121,34 +129,183 @@ class ManualOffsetsDialog(QDialog):
         self.accept()
 
 
+class ProbeMapDialog(QDialog):
+    """Assign probe IDs (Te001…) from the chamber calibration to temperature-file columns."""
+
+    HEADERS = ("Column", "Probe ID", "Calibration")
+
+    def __init__(
+        self,
+        mapping: dict[str, str],
+        columns: list[str],
+        chamber: ChamberCalibration | None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Probe IDs")
+        self.resize(640, 520)
+        self._chamber = chamber
+        self.result_map: dict[str, str] = dict(mapping)
+        ids = sorted(chamber.probes) if chamber else []
+        self._ids = ids
+
+        cols = list(columns) + [c for c in mapping if c not in columns]
+        self.table = QTableWidget(len(cols), len(self.HEADERS))
+        self.table.setHorizontalHeaderLabels(list(self.HEADERS))
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        for r, col in enumerate(cols):
+            item = QTableWidgetItem(col)
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(r, 0, item)
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.addItems(["", *ids])
+            combo.setCurrentText(mapping.get(col, ""))
+            combo.currentTextChanged.connect(lambda _t, row=r: self._update_status(row))
+            self.table.setCellWidget(r, 1, combo)
+            self._update_status(r)
+
+        hint = QLabel(
+            "Logged data is already corrected by the logger. Probe IDs are used to check each "
+            "probe against its annual calibration (limits and warnings). Save the map to reuse "
+            "it for the same chamber set-up."
+        )
+        hint.setWordWrap(True)
+        load = QPushButton("Load map…")
+        load.clicked.connect(self._load)
+        save = QPushButton("Save map…")
+        save.clicked.connect(self._save)
+        clear = QPushButton("Clear")
+        clear.clicked.connect(lambda: [self._combo(r).setCurrentText("") for r in range(len(cols))])
+        for b in (load, save, clear):
+            b.setObjectName("secondary")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        row = QHBoxLayout()
+        for b in (load, save, clear):
+            row.addWidget(b)
+        row.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.addWidget(hint)
+        layout.addWidget(self.table, 1)
+        layout.addLayout(row)
+        layout.addWidget(buttons)
+
+    def _combo(self, row: int) -> QComboBox:
+        return self.table.cellWidget(row, 1)
+
+    def _update_status(self, row: int) -> None:
+        pid = self._combo(row).currentText().strip() if self._combo(row) else ""
+        text = ""
+        if pid and self._chamber is not None:
+            rec = self._chamber.probes.get(pid)
+            if rec is None:
+                text = "not in this chamber's calibration"
+            elif rec.fault:
+                text = f"FAULTY ({rec.fault})"
+            else:
+                err = "" if rec.error_after_k is None else f", max error {rec.error_after_k:.2f} K"
+                text = f"{rec.status or 'no status'}{err}"
+        item = QTableWidgetItem(text)
+        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(row, 2, item)
+
+    def mapping(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        used: dict[str, str] = {}
+        for r in range(self.table.rowCount()):
+            col = self.table.item(r, 0).text()
+            pid = self._combo(r).currentText().strip()
+            if not pid:
+                continue
+            if pid in used:
+                raise ValueError(f"Probe ID {pid} is assigned to both {used[pid]} and {col}.")
+            used[pid] = col
+            out[col] = pid
+        return out
+
+    def _load(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Load probe map", "", "CSV (*.csv)")
+        if not f:
+            return
+        try:
+            mapping = load_probe_map(f)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Probe IDs", str(e))
+            return
+        for r in range(self.table.rowCount()):
+            self._combo(r).setCurrentText(mapping.get(self.table.item(r, 0).text(), ""))
+
+    def _save(self) -> None:
+        try:
+            mapping = self.mapping()
+        except ValueError as e:
+            QMessageBox.warning(self, "Probe IDs", str(e))
+            return
+        f, _ = QFileDialog.getSaveFileName(self, "Save probe map", "probe_map.csv", "CSV (*.csv)")
+        if f:
+            save_probe_map(f, mapping)
+
+    def _accept(self) -> None:
+        try:
+            self.result_map = self.mapping()
+        except ValueError as e:
+            QMessageBox.warning(self, "Probe IDs", str(e))
+            return
+        self.accept()
+
+
 class ProbeCalibrationBox(QGroupBox):
-    """Calibration file + manual offsets, shared by every analysis mode."""
+    """Annual chamber calibration + probe IDs, manual offsets and an optional correction CSV,
+    shared by every analysis mode that reads temperatures."""
 
     def __init__(self, probe_columns: Callable[[], list[str]]) -> None:
         super().__init__("Probe calibration")
         self._probe_columns = probe_columns
         self.manual: list[ProbeCalibration] = []
+        self.probe_map: dict[str, str] = {}
+        self._chamber_cache: dict[tuple[str, str], ChamberCalibration] = {}
+
+        self.workbook = QLineEdit()
+        self.workbook.setPlaceholderText("annual calibration workbook (.xlsx)")
+        self.workbook.editingFinished.connect(self._load_chambers)
+        self.chamber = QComboBox()
+        self.chamber.setToolTip("Test chamber the test ran in: selects the workbook sheet.")
+        self.chamber.setMinimumWidth(70)
+        self.map_button = QPushButton("Probe IDs…")
+        self.map_button.clicked.connect(self._edit_map)
 
         self.file = QLineEdit()
-        self.file.setPlaceholderText("optional: calibration CSV (probe, reading, reference)")
-        browse = QPushButton("…")
-        browse.setFixedWidth(36)
-        browse.setToolTip("Browse…")
-        browse.clicked.connect(self._pick)
+        self.file.setPlaceholderText("optional: CSV for data not corrected in the logger")
         self.manual_label = QLabel()
         edit = QPushButton("Manual offsets…")
         edit.clicked.connect(self._edit_manual)
 
-        file_row = QHBoxLayout()
-        file_row.addWidget(self.file, 1)
-        file_row.addWidget(browse)
+        form = QFormLayout(self)
+        form.addRow("Workbook:", self._file_row(self.workbook, self._pick_workbook))
+        chamber_row = QHBoxLayout()
+        chamber_row.addWidget(self.chamber)
+        chamber_row.addWidget(self.map_button, 1)
+        form.addRow("Chamber:", chamber_row)
         manual_row = QHBoxLayout()
         manual_row.addWidget(self.manual_label, 1)
         manual_row.addWidget(edit)
-        form = QFormLayout(self)
-        form.addRow("Certificate data:", file_row)
         form.addRow("Manual:", manual_row)
+        form.addRow("Correction:", self._file_row(self.file, self._pick))
         self._refresh()
+
+    @staticmethod
+    def _file_row(edit: QLineEdit, pick: Callable[[], None]) -> QHBoxLayout:
+        browse = QPushButton("…")
+        browse.setFixedWidth(36)
+        browse.setToolTip("Browse…")
+        browse.clicked.connect(pick)
+        row = QHBoxLayout()
+        row.addWidget(edit, 1)
+        row.addWidget(browse)
+        return row
 
     def _refresh(self) -> None:
         if not self.manual:
@@ -157,13 +314,68 @@ class ProbeCalibrationBox(QGroupBox):
             self.manual_label.setText(
                 ", ".join(f"{c.probe} {c.points[0][1]:+.2f} K" for c in self.manual)
             )
+        n = len(self.probe_map)
+        self.map_button.setText(f"Probe IDs… ({n} assigned)" if n else "Probe IDs…")
 
     def _pick(self) -> None:
         f, _ = QFileDialog.getOpenFileName(
-            self, "Select probe calibration CSV", "", "CSV (*.csv);;All files (*)"
+            self, "Select probe correction CSV", "", "CSV (*.csv);;All files (*)"
         )
         if f:
             self.file.setText(f)
+
+    def _pick_workbook(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(
+            self, "Select calibration workbook", "", "Excel (*.xlsx);;All files (*)"
+        )
+        if f:
+            self.workbook.setText(f)
+            self._load_chambers()
+
+    def _load_chambers(self) -> None:
+        current = self.chamber.currentText()
+        self.chamber.clear()
+        path = self.workbook.text().strip()
+        if not path or not Path(path).is_file():
+            return
+        try:
+            ids = workbook_chambers(path)
+        except (OSError, ValueError, KeyError) as e:
+            QMessageBox.warning(self, "Calibration workbook", f"Cannot read {path}:\n{e}")
+            return
+        self.chamber.addItems(ids)
+        if current in ids:
+            self.chamber.setCurrentText(current)
+
+    def chamber_calibration(self) -> ChamberCalibration | None:
+        """The selected chamber's calibration. Raises ValueError if it cannot be read."""
+        path = self.workbook.text().strip()
+        if not path:
+            return None
+        if not Path(path).is_file():
+            raise ValueError(f"Calibration workbook not found: {path}")
+        chamber = self.chamber.currentText().strip()
+        if not chamber:
+            raise ValueError("Select the chamber the test ran in (calibration workbook sheet).")
+        key = (str(Path(path).resolve()), chamber)
+        if key not in self._chamber_cache:
+            self._chamber_cache[key] = load_calibration_workbook(path, chamber)
+        return self._chamber_cache[key]
+
+    def _edit_map(self) -> None:
+        try:
+            chamber = self.chamber_calibration()
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Probe IDs", str(e))
+            return
+        columns = self._probe_columns()
+        if not columns and not self.probe_map:
+            QMessageBox.information(self, "Probe IDs", "Select the temperature file first.")
+            return
+        dialog = ProbeMapDialog(self.probe_map, columns, chamber, self)
+        if dialog.exec():
+            self.probe_map = dialog.result_map
+            self._refresh()
 
     def _edit_manual(self) -> None:
         dialog = ManualOffsetsDialog(self.manual, self._probe_columns(), self)
@@ -178,7 +390,9 @@ class ProbeCalibrationBox(QGroupBox):
         if text:
             path = Path(text)
             if not path.is_file():
-                raise ValueError(f"Probe calibration file not found: {path}")
+                raise ValueError(f"Probe correction file not found: {path}")
             base = load_calibration_csv(path)
+        base.chamber = self.chamber_calibration()
+        base.probe_map = dict(self.probe_map)
         combined = base.with_manual(self.manual)
         return combined or None

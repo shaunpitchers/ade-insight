@@ -14,9 +14,11 @@ from ade_insight.standards.bsen22041.runner import run_bsen22041
 app = typer.Typer(help="BS EN 22041 tools")
 
 
-def _calibration(path: Path | None, offsets: list[str] | None) -> CalibrationSet | None:
+def _calibration(
+    path: Path | None, offsets: list[str] | None, **kwargs: object
+) -> CalibrationSet | None:
     try:
-        return calibration_from_options(path, offsets)
+        return calibration_from_options(path, offsets, **kwargs)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
 
@@ -48,13 +50,32 @@ def align(
     probe_calibration: Path | None = typer.Option(
         None, "--probe-calibration", exists=True, help="Calibration CSV: probe, reading, reference"
     ),
+    calibration_workbook: Path | None = typer.Option(
+        None, "--calibration-workbook", exists=True, help="Annual calibration workbook (.xlsx)"
+    ),
+    chamber: str | None = typer.Option(
+        None, "--chamber", help="Test chamber ID (1, 2, 3): selects the workbook sheet"
+    ),
+    probe_id: list[str] | None = typer.Option(
+        None, "--probe-id", help="Probe ID for a column: COLUMN=TeNNN. Repeatable."
+    ),
+    probe_map: Path | None = typer.Option(
+        None, "--probe-map", exists=True, help="CSV of column, probe ID"
+    ),
     probe_offset: list[str] | None = typer.Option(
         None,
         "--probe-offset",
         help="Manual offset PROBE=K or PROBE=K:TOLERANCE (default ±0.5 K). Repeatable.",
     ),
 ):
-    calibration = _calibration(probe_calibration, probe_offset)
+    calibration = _calibration(
+        probe_calibration,
+        probe_offset,
+        workbook=calibration_workbook,
+        chamber=chamber,
+        probe_map=probe_id,
+        probe_map_file=probe_map,
+    )
     result = run_bsen22041(
         temp_file=temp_file,
         power_file=power_file,
