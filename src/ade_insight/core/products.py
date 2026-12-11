@@ -40,7 +40,7 @@ def classify_cabinet_by_food_mean(food_mean_c: float | None) -> str | None:
         return None
     try:
         v = float(food_mean_c)
-    except Exception:
+    except (TypeError, ValueError):
         return None
     if math.isnan(v):
         return None

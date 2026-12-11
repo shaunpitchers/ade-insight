@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import inspect
 import json
 import math
 import re
@@ -557,7 +556,7 @@ class MainWindow(QMainWindow):
                 numeric_time_is_utc=True,
                 time_base="excel_days",
             )
-        except Exception:
+        except (OSError, ValueError, KeyError):
             return None
 
         if "time" not in temp_df.columns:
@@ -574,7 +573,7 @@ class MainWindow(QMainWindow):
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 lines = f.readlines()[-200:]
-        except Exception:
+        except OSError:
             return None
 
         for line in reversed(lines):
@@ -582,7 +581,7 @@ class MainWindow(QMainWindow):
             if m:
                 try:
                     return dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
-                except Exception:
+                except ValueError:
                     continue
         return None
 
@@ -734,7 +733,7 @@ class MainWindow(QMainWindow):
                     self.log_line(f"- {w}")
 
             QMessageBox.information(self, "Columns loaded", "Column dropdowns populated.")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
             QMessageBox.critical(self, "Error", f"Failed to load columns:\n{e}")
             self.log_line(f"ERROR loading columns: {e}")
 
@@ -742,7 +741,7 @@ class MainWindow(QMainWindow):
         try:
             dlg = MatplotlibImageDialog(title, path)
             dlg.exec()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
             QMessageBox.critical(self, "Plot viewer error", f"Failed to open plot:\n{e}")
             self.log_line(f"Plot viewer ERROR ({path}): {e}")
 
@@ -794,7 +793,7 @@ class MainWindow(QMainWindow):
     def _read_json(self, p: Path) -> dict[str, Any] | None:
         try:
             return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             return None
 
     def _load_run_outputs(
@@ -1046,7 +1045,7 @@ class MainWindow(QMainWindow):
             if math.isnan(x):
                 return ""
             return f"{x:.3f}"
-        except Exception:
+        except (TypeError, ValueError):
             return ""
 
     def _refresh_energy_label_table(self) -> None:
@@ -1172,16 +1171,9 @@ class MainWindow(QMainWindow):
                     compressor_on_threshold_w=float(self.compressor_threshold.value()),
                     coverage_max_missing_percent=float(self.coverage_max_missing_percent.value()),
                     probe_distance_m=float(self.probe_distance_m.value()),
+                    product_name=product_name,
                     **overrides,
                 )
-
-                # Backwards compatible: only pass product_name if runner supports it
-                try:
-                    sig = inspect.signature(run_bsen22041)
-                    if "product_name" in sig.parameters:
-                        kwargs["product_name"] = product_name
-                except Exception:
-                    pass
 
                 result = run_bsen22041(**kwargs)
             run_dir = Path(result.run_dir)
@@ -1238,7 +1230,7 @@ class MainWindow(QMainWindow):
 
             self.tabs.setCurrentIndex(0)
             QMessageBox.information(self, "Run finished", "Run finished successfully.")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
             QMessageBox.critical(self, "Error", f"Run failed:\n{e}")
             self.log_line(f"ERROR: {e}")
             self.tabs.setCurrentIndex(4)

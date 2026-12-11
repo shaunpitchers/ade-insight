@@ -142,7 +142,7 @@ def _fmt3(v: Any) -> str:
         if math.isnan(x):
             return ""
         return f"{x:.3f}"
-    except Exception:
+    except (TypeError, ValueError):
         return ""
 
 
@@ -348,7 +348,7 @@ def run_bsen22041(
             (results_dir / "ambient_gradient.json").write_text(
                 json.dumps(gradient_payload, indent=2), encoding="utf-8"
             )
-        except Exception as e:
+        except (ValueError, OSError) as e:
             warnings.append(f"Ambient gradient failed: {e}")
 
     # Temperature summary for GUI
@@ -401,7 +401,7 @@ def run_bsen22041(
             per_probe_min_c=per_probe_min,
         )
         classification_warnings.extend(fw)
-    except Exception:
+    except (TypeError, ValueError):
         classification_warnings.append("Could not compute food class (M1/L1).")
 
     designation: str | None = None
@@ -418,17 +418,10 @@ def run_bsen22041(
     product_payload: dict[str, Any] | None = None
     class_warnings: list[str] = []
 
-    food_mean_c = None
-    food_overall_min = None
-    food_overall_max = None
-    try:
-        overall = temp_summary["test_last_24h"]["overall"]
-        if overall:
-            food_overall_min = overall.get("min")
-            food_mean_c = overall.get("mean")
-            food_overall_max = overall.get("max")
-    except Exception:
-        pass
+    overall = temp_summary["test_last_24h"]["overall"] or {}
+    food_overall_min = overall.get("min")
+    food_mean_c = overall.get("mean")
+    food_overall_max = overall.get("max")
 
     cabinet_class = classify_cabinet_by_food_mean(food_mean_c)
     if cabinet_class:

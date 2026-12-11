@@ -8,7 +8,7 @@ import pandas as pd
 def _to_float(x: str) -> float | None:
     try:
         return float(x)
-    except Exception:
+    except (TypeError, ValueError):
         return None
 
 
