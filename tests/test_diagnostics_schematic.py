@@ -12,7 +12,7 @@ def test_annotate_svg_schematic_updates_text_and_status(tmp_path):
         '<svg xmlns="http://www.w3.org/2000/svg">'
         '<text id="superheat_label">old</text>'
         '<path id="suction_line" style="stroke:#000;fill:none" />'
-        '</svg>',
+        "</svg>",
         encoding="utf-8",
     )
 

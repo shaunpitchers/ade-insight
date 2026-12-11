@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence, Optional
 
 import pandas as pd
 
@@ -29,7 +29,7 @@ def compute_column_stats(df: pd.DataFrame, columns: Sequence[str]) -> pd.DataFra
         rows.append(
             {
                 "column": c,
-                "n": int(len(s)),
+                "n": len(s),
                 "n_valid": int(s.notna().sum()),
                 "mean": float(s.mean(skipna=True)) if s.notna().any() else float("nan"),
                 "min": float(s.min(skipna=True)) if s.notna().any() else float("nan"),
@@ -57,7 +57,7 @@ def detect_ambient_columns(
     *,
     ambient_temp_hint: str | None = None,
     ambient_rh_hint: str | None = None,
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[str | None, str | None]:
     """
     Heuristic detection of ambient dry bulb and RH columns by name.
 

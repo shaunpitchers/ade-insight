@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Dict, Tuple
 
 import pandas as pd
 
@@ -65,7 +64,7 @@ def _parse_timestamp(token: str) -> pd.Timestamp | None:
     return ts
 
 
-def _parse_header_layout(header_line: str) -> List[str]:
+def _parse_header_layout(header_line: str) -> list[str]:
     """
     Header looks like:
       Record_No  V_1 Unit  I_2 Unit  P_3 Unit  ...  Time
@@ -75,7 +74,7 @@ def _parse_header_layout(header_line: str) -> List[str]:
     (excluding the literal "Unit" tokens and excluding "Record_No" and "Time")
     """
     toks = header_line.split()
-    labels: List[str] = []
+    labels: list[str] = []
     i = 0
     while i < len(toks):
         t = toks[i]
@@ -122,7 +121,7 @@ def parse_power_txt_si(
     rows: list[dict] = []
 
     in_table = False
-    labels: List[str] = []
+    labels: list[str] = []
 
     # Which label names will we use (resolved once we know header)
     key_v: str | None = None
@@ -220,7 +219,7 @@ def parse_power_txt_si(
 
             # Walk value/unit pairs in order of labels
             # Build map label -> (value_str, unit_str)
-            data_map: Dict[str, Tuple[str | None, str | None]] = {}
+            data_map: dict[str, tuple[str | None, str | None]] = {}
             j = 0
             for lab in labels:
                 if j >= len(payload):
@@ -234,7 +233,7 @@ def parse_power_txt_si(
             # Extract what we care about
             voltage_V = None
             if key_v:
-                v_str, v_unit = data_map.get(key_v, (None, None))
+                v_str, _v_unit = data_map.get(key_v, (None, None))
                 v_val = _to_float(v_str) if v_str is not None else None
                 if v_val is not None:
                     voltage_V = v_val  # units expected V

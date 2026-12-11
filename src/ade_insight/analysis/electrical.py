@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import datetime as dt
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -90,7 +90,9 @@ def _cycle_stats(
                 starts += 1
             if current_state != segment_state:
                 segment_end = data["time"].iloc[idx]
-                durations.append((segment_state, float((segment_end - segment_start).total_seconds())))
+                durations.append(
+                    (segment_state, float((segment_end - segment_start).total_seconds()))
+                )
                 segment_start = segment_end
                 segment_state = current_state
             previous_state = current_state
@@ -105,8 +107,12 @@ def _cycle_stats(
     return CycleStats(
         starts=starts,
         starts_per_hour=float(starts_per_hour),
-        mean_on_seconds=float(sum(on_durations) / len(on_durations)) if on_durations else float("nan"),
-        mean_off_seconds=float(sum(off_durations) / len(off_durations)) if off_durations else float("nan"),
+        mean_on_seconds=float(sum(on_durations) / len(on_durations))
+        if on_durations
+        else float("nan"),
+        mean_off_seconds=float(sum(off_durations) / len(off_durations))
+        if off_durations
+        else float("nan"),
     )
 
 

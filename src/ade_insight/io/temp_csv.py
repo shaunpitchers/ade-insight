@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Tuple
 
 import pandas as pd
 
@@ -60,7 +59,7 @@ def parse_temp_rh_csv(
     tz: str = "Europe/London",
     numeric_time_is_utc: bool = True,
     time_base: str = "auto",  # "auto" | "excel_days" | "datetime"
-) -> Tuple[pd.DataFrame, TempParseReport]:
+) -> tuple[pd.DataFrame, TempParseReport]:
     """
     Parse temperature/RH CSV.
 
@@ -129,9 +128,7 @@ def parse_temp_rh_csv(
 
     # Ensure sort + unique time
     df = (
-        df.sort_values("time")
-        .drop_duplicates(subset=["time"], keep="first")
-        .reset_index(drop=True)
+        df.sort_values("time").drop_duplicates(subset=["time"], keep="first").reset_index(drop=True)
     )
 
     rep = TempParseReport(

@@ -1,21 +1,32 @@
 from __future__ import annotations
 
 import datetime as dt
-import re
 import inspect
 import json
+import math
+import re
 import sys
-import pandas as pd
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+import matplotlib.image as mpimg
+import pandas as pd
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
+
+# Matplotlib viewer (robust)
+from matplotlib.figure import Figure
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -23,33 +34,25 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
-    QDoubleSpinBox,
-    QTabWidget,
-    QTextEdit,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
-    QScrollArea,
-    QGridLayout,
-    QDialog,
 )
+
+from ade_insight.analysis.electrical import analyse_electrical
+from ade_insight.analysis.temperature import analyse_temperature
+from ade_insight.core.products import PRODUCTS
 
 # parsing temp only for "load columns" helper
 from ade_insight.io.temp_csv import parse_temp_rh_csv
 
 # runner
 from ade_insight.standards.bsen22041.runner import run_bsen22041
-from ade_insight.analysis.electrical import analyse_electrical
-from ade_insight.analysis.temperature import analyse_temperature
-from ade_insight.core.products import PRODUCTS
-
-# Matplotlib viewer (robust)
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
-import matplotlib.image as mpimg
 
 
 def gui_resource_path(*parts: str) -> Path:
@@ -1040,7 +1043,7 @@ class MainWindow(QMainWindow):
             if v is None:
                 return ""
             x = float(v)
-            if x != x:  # NaN
+            if math.isnan(x):
                 return ""
             return f"{x:.3f}"
         except Exception:

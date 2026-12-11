@@ -103,16 +103,22 @@ def schematic_values_from_diagnostic(
     element_ids: dict[str, str] | None = None,
 ) -> dict[str, str]:
     ids = element_ids or DEFAULT_METRIC_ELEMENT_IDS
-    metrics = diagnostic.metrics if hasattr(diagnostic, "metrics") else diagnostic.get("metrics", {})
+    metrics = (
+        diagnostic.metrics if hasattr(diagnostic, "metrics") else diagnostic.get("metrics", {})
+    )
     values: dict[str, str] = {}
     for metric, element_id in ids.items():
         if metric in metrics:
             values[element_id] = format_schematic_value(metric, metrics[metric])
-    findings = diagnostic.findings if hasattr(diagnostic, "findings") else diagnostic.get("findings", [])
+    findings = (
+        diagnostic.findings if hasattr(diagnostic, "findings") else diagnostic.get("findings", [])
+    )
     if findings:
         first = findings[0]
         title = first.get("title", "") if isinstance(first, dict) else getattr(first, "title", "")
-        severity = first.get("severity", "") if isinstance(first, dict) else getattr(first, "severity", "")
+        severity = (
+            first.get("severity", "") if isinstance(first, dict) else getattr(first, "severity", "")
+        )
         values["diagnostic_summary_label"] = f"{severity.upper()}: {title}" if severity else title
     return values
 

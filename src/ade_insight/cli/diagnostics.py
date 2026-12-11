@@ -6,7 +6,10 @@ from pathlib import Path
 import typer
 
 from ade_insight.diagnostics.refrigeration import RefrigerationSample, analyse_refrigeration_sample
-from ade_insight.diagnostics.schematic import annotate_svg_schematic, schematic_values_from_diagnostic
+from ade_insight.diagnostics.schematic import (
+    annotate_svg_schematic,
+    schematic_values_from_diagnostic,
+)
 from ade_insight.diagnostics.thermo import RefpropThermoProvider
 
 app = typer.Typer(help="Refrigeration diagnostic tools")

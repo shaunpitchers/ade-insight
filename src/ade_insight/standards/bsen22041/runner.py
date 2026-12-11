@@ -1,41 +1,41 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
+import csv
 import datetime as dt
 import json
-import csv
+import math
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from ade_insight.io.temp_csv import parse_temp_rh_csv
-from ade_insight.io.power_txt import parse_power_txt_si
 from ade_insight.core.align_bsen22041 import (
     align_bsen22041_by_test_start,
     export_aligned_windows,
     export_qc_report,
 )
-from ade_insight.core.energy import compute_energy_results
 from ade_insight.core.ambient_gradient import compute_ambient_gradient
+from ade_insight.core.energy import compute_energy_results
 from ade_insight.core.plots import (
-    plot_power,
-    plot_voltage_current,
+    plot_ambient_temps_and_rh,
     plot_foodstuff_lines,
     plot_foodstuff_min_max_mean,
-    plot_ambient_temps_and_rh,
+    plot_power,
+    plot_voltage_current,
 )
-from ade_insight.core.temp_stats import compute_column_stats
-
 from ade_insight.core.products import (
     PRODUCTS,
-    classify_cabinet_by_food_mean,
-    saec_constants,
-    compute_energy_label,
     check_food_temps_against_target,
-    classify_food_class,
+    classify_cabinet_by_food_mean,
     classify_climate_class,
+    classify_food_class,
+    compute_energy_label,
+    saec_constants,
 )
+from ade_insight.core.temp_stats import compute_column_stats
+from ade_insight.io.power_txt import parse_power_txt_si
+from ade_insight.io.temp_csv import parse_temp_rh_csv
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,7 @@ def _fmt3(v: Any) -> str:
         if v is None:
             return ""
         x = float(v)
-        if x != x:  # NaN
+        if math.isnan(x):
             return ""
         return f"{x:.3f}"
     except Exception:
@@ -385,7 +385,7 @@ def run_bsen22041(
         per_probe_max: list[float] = []
         per_probe_min: list[float] = []
 
-        for _, d in per_probe.items():
+        for d in per_probe.values():
             if not isinstance(d, dict):
                 continue
             if d.get("max") is not None:
@@ -448,7 +448,7 @@ def run_bsen22041(
             saec = M * float(spec.net_volume_l) + N
             aec = float(power_results.kwh_per_day) * 365.0
             eei = (aec / saec) * 100.0 if saec > 0 else float("nan")
-            label = compute_energy_label(eei) if eei == eei else ""
+            label = compute_energy_label(eei) if not math.isnan(eei) else ""
 
             product_payload = {
                 "name": spec.name,

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
-import pandas as pd
 import matplotlib.pyplot as plt
+import pandas as pd
 
 from .plot_style import apply_default_rcparams, finalize_and_save, place_legend_below
 

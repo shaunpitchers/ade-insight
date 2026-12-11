@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
@@ -77,12 +78,7 @@ def _pick_pf_column(df: pd.DataFrame) -> str | None:
             return c
     for c in df.columns:
         name = str(c).strip().lower()
-        if (
-            "power factor" in name
-            or name == "pf"
-            or name.endswith("_pf")
-            or "powerfactor" in name
-        ):
+        if "power factor" in name or name == "pf" or name.endswith("_pf") or "powerfactor" in name:
             return c
     return None
 
@@ -112,9 +108,7 @@ def compute_energy_results(
     if resample_seconds is None:
         dt_s = _infer_dt_seconds_from_time(df["time"])
         if not np.isfinite(dt_s) or dt_s <= 0:
-            raise ValueError(
-                "Could not infer dt from timestamps; provide resample_seconds."
-            )
+            raise ValueError("Could not infer dt from timestamps; provide resample_seconds.")
     else:
         dt_s = float(resample_seconds)
 
@@ -145,14 +139,10 @@ def compute_energy_results(
     runtime_percent = runtime_frac * 100.0
 
     mean_power_on = (
-        float(power_valid[comp_on_valid].mean())
-        if comp_on_valid.any()
-        else float("nan")
+        float(power_valid[comp_on_valid].mean()) if comp_on_valid.any() else float("nan")
     )
     mean_power_off = (
-        float(power_valid[~comp_on_valid].mean())
-        if (~comp_on_valid).any()
-        else float("nan")
+        float(power_valid[~comp_on_valid].mean()) if (~comp_on_valid).any() else float("nan")
     )
 
     # Energy integration on valid power samples
@@ -168,9 +158,7 @@ def compute_energy_results(
     if current_col:
         cur = df.loc[valid_mask, current_col]
         mean_current = _safe_mean(cur)
-        mean_current_on = (
-            _safe_mean(cur[comp_on_valid]) if comp_on_valid.any() else float("nan")
-        )
+        mean_current_on = _safe_mean(cur[comp_on_valid]) if comp_on_valid.any() else float("nan")
         mean_current_off = (
             _safe_mean(cur[~comp_on_valid]) if (~comp_on_valid).any() else float("nan")
         )
@@ -180,12 +168,8 @@ def compute_energy_results(
     if pf_col:
         pf = df.loc[valid_mask, pf_col]
         mean_pf = _safe_mean(pf)
-        mean_pf_on = (
-            _safe_mean(pf[comp_on_valid]) if comp_on_valid.any() else float("nan")
-        )
-        mean_pf_off = (
-            _safe_mean(pf[~comp_on_valid]) if (~comp_on_valid).any() else float("nan")
-        )
+        mean_pf_on = _safe_mean(pf[comp_on_valid]) if comp_on_valid.any() else float("nan")
+        mean_pf_off = _safe_mean(pf[~comp_on_valid]) if (~comp_on_valid).any() else float("nan")
     else:
         mean_pf = mean_pf_on = mean_pf_off = float("nan")
 

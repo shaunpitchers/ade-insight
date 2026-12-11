@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -41,7 +42,7 @@ def classify_cabinet_by_food_mean(food_mean_c: float | None) -> str | None:
         v = float(food_mean_c)
     except Exception:
         return None
-    if v != v:  # NaN
+    if math.isnan(v):
         return None
     return "freezer" if v < FREEZER_CLASSIFY_THRESHOLD_C else "fridge"
 
@@ -94,7 +95,7 @@ def check_food_temps_against_target(
     lo, hi = _range_for_class(cabinet_class)
 
     def _bad(v: float | None) -> bool:
-        return v is None or (isinstance(v, float) and v != v)
+        return v is None or (isinstance(v, float) and math.isnan(v))
 
     if _bad(overall_min_c) or _bad(overall_mean_c) or _bad(overall_max_c):
         return ["Food temperature stats unavailable (cannot check target range)."]
@@ -155,7 +156,7 @@ def classify_food_class(
     warnings: list[str] = []
 
     def _bad(v: float | None) -> bool:
-        return v is None or (isinstance(v, float) and v != v)
+        return v is None or (isinstance(v, float) and math.isnan(v))
 
     if _bad(overall_min_c) or _bad(overall_mean_c) or _bad(overall_max_c):
         return None, ["Food temperature stats unavailable (cannot classify M1/L1)."]
@@ -270,6 +271,8 @@ def classify_climate_class(
         return "CC5", []
 
     return None, [
-        f"Ambient means not within CC4 (30±1°C, 55±5%RH) or CC5 (40±1°C, 40±5%RH). "
-        f"Got {t:.2f}°C, {rh:.2f}%RH."
+        (
+            f"Ambient means not within CC4 (30±1°C, 55±5%RH) or CC5 (40±1°C, 40±5%RH). "
+            f"Got {t:.2f}°C, {rh:.2f}%RH."
+        )
     ]

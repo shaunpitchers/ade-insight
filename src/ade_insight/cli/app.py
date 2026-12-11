@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import typer
 
 from ade_insight import __version__
-from ade_insight.io.power_txt import parse_power_txt_si
 from ade_insight.cli.bsen22041 import app as bsen22041_app
 from ade_insight.cli.diagnostics import app as diagnostics_app
 from ade_insight.cli.electrical import app as electrical_app
 from ade_insight.cli.temperature import app as temperature_app
+from ade_insight.io.power_txt import parse_power_txt_si
 
 app = typer.Typer(help="Test report tool")
 
