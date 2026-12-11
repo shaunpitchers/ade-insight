@@ -86,13 +86,28 @@ def check_food_temps_against_target(
     overall_min_c: float | None,
     overall_mean_c: float | None,
     overall_max_c: float | None,
+    per_probe_min_c: dict[str, float] | None = None,
+    per_probe_max_c: dict[str, float] | None = None,
 ) -> list[str]:
     """
     Produce warnings if food temps are outside the defined target range.
-    Uses overall min/mean/max from whichever window you choose.
+
+    Fridge: overall min/mean/max must lie within [-1, +5]°C.
+    Freezer: every pack's coldest point must be <= -18°C and its warmest point <= -15°C
+    (colder is always fine). Uses per-pack minima/maxima when given, else overall min/max.
     """
     warnings: list[str] = []
     lo, hi = _range_for_class(cabinet_class)
+
+    if cabinet_class == "freezer":
+        return _check_freezer_packs(
+            overall_min_c=overall_min_c,
+            overall_max_c=overall_max_c,
+            per_probe_min_c=per_probe_min_c,
+            per_probe_max_c=per_probe_max_c,
+            must_reach_c=lo,
+            never_above_c=hi,
+        )
 
     def _bad(v: float | None) -> bool:
         return v is None or (isinstance(v, float) and math.isnan(v))
@@ -113,6 +128,43 @@ def check_food_temps_against_target(
             f"Food temperature range [{mn:.2f}, {mx:.2f}]°C exceeds the target range [{lo:.1f}, {hi:.1f}]°C for {cabinet_class}."
         )
 
+    return warnings
+
+
+def _check_freezer_packs(
+    *,
+    overall_min_c: float | None,
+    overall_max_c: float | None,
+    per_probe_min_c: dict[str, float] | None,
+    per_probe_max_c: dict[str, float] | None,
+    must_reach_c: float,
+    never_above_c: float,
+) -> list[str]:
+    def _ok(v: float | None) -> bool:
+        return v is not None and not math.isnan(float(v))
+
+    mins = {k: float(v) for k, v in (per_probe_min_c or {}).items() if _ok(v)}
+    maxs = {k: float(v) for k, v in (per_probe_max_c or {}).items() if _ok(v)}
+    if not mins and _ok(overall_min_c):
+        mins = {"overall": float(overall_min_c)}
+    if not maxs and _ok(overall_max_c):
+        maxs = {"overall": float(overall_max_c)}
+    if not mins or not maxs:
+        return ["Food temperature stats unavailable (cannot check target range)."]
+
+    warnings: list[str] = []
+    too_warm_min = {k: v for k, v in mins.items() if v > must_reach_c}
+    if too_warm_min:
+        packs = ", ".join(f"{k} ({v:.2f}°C)" for k, v in too_warm_min.items())
+        warnings.append(
+            f"Freezer packs not reaching {must_reach_c:.1f}°C or colder (coldest point): {packs}."
+        )
+    too_warm_max = {k: v for k, v in maxs.items() if v > never_above_c}
+    if too_warm_max:
+        packs = ", ".join(f"{k} ({v:.2f}°C)" for k, v in too_warm_max.items())
+        warnings.append(
+            f"Freezer packs warmer than {never_above_c:.1f}°C (warmest point): {packs}."
+        )
     return warnings
 
 

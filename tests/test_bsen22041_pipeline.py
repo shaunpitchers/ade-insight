@@ -66,6 +66,42 @@ def test_check_food_temps_missing_stats():
     assert w == ["Food temperature stats unavailable (cannot check target range)."]
 
 
+def test_freezer_pack_colder_than_minus_18_is_fine():
+    # Each pack reaches <= -18 °C and never exceeds -15 °C; colder overall is not a failure.
+    w = check_food_temps_against_target(
+        cabinet_class="freezer",
+        overall_min_c=-24.0,
+        overall_mean_c=-20.0,
+        overall_max_c=-15.0,
+        per_probe_min_c={"1": -24.0, "2": -18.0},
+        per_probe_max_c={"1": -19.0, "2": -15.0},
+    )
+    assert w == []
+
+
+def test_freezer_pack_not_reaching_minus_18_is_flagged_by_pack():
+    w = check_food_temps_against_target(
+        cabinet_class="freezer",
+        overall_min_c=-20.0,
+        overall_mean_c=-18.5,
+        overall_max_c=-14.5,
+        per_probe_min_c={"1": -20.0, "2": -17.5},
+        per_probe_max_c={"1": -16.0, "2": -14.5},
+    )
+    assert len(w) == 2
+    assert "coldest point" in w[0] and "2 (-17.50°C)" in w[0] and "1 (" not in w[0]
+    assert "warmest point" in w[1] and "2 (-14.50°C)" in w[1]
+
+
+def test_freezer_falls_back_to_overall_without_per_probe():
+    assert (
+        check_food_temps_against_target(
+            cabinet_class="freezer", overall_min_c=-19.0, overall_mean_c=-17.0, overall_max_c=-15.5
+        )
+        == []
+    )
+
+
 def test_classify_food_class_m1_and_l1():
     m1, _ = classify_food_class(
         overall_min_c=0.0, overall_mean_c=3.0, overall_max_c=5.2, per_probe_max_c=[5.2]
@@ -339,6 +375,9 @@ def test_golden_classification_and_gradient(golden_run):
         g["gradient_c_per_m"], rel=1e-9
     )
     assert s["detected_columns"]["food"] == [str(i) for i in range(1, 9)]
+    target = [w for w in s["warnings"]["classification"] if "target range" in w or "Freezer" in w]
+    if g["cabinet_class"] == "freezer":
+        assert target == []  # every L1 pack reaches <= -18 °C and stays <= -15 °C
 
 
 @pytest.mark.slow

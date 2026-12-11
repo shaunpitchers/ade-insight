@@ -419,6 +419,7 @@ def run_bsen22041(
     class_warnings: list[str] = []
 
     overall = temp_summary["test_last_24h"]["overall"] or {}
+    last_per_probe = temp_summary["test_last_24h"]["per_probe"] or {}
     food_overall_min = overall.get("min")
     food_mean_c = overall.get("mean")
     food_overall_max = overall.get("max")
@@ -431,6 +432,8 @@ def run_bsen22041(
                 overall_min_c=food_overall_min,
                 overall_mean_c=food_mean_c,
                 overall_max_c=food_overall_max,
+                per_probe_min_c={k: d["min"] for k, d in last_per_probe.items()},
+                per_probe_max_c={k: d["max"] for k, d in last_per_probe.items()},
             )
         )
 
