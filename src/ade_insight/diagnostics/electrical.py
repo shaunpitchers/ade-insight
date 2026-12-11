@@ -17,6 +17,7 @@ class ElectricalThresholds:
     compressor_off_threshold_w: float | None = None  # default 0.8 x on threshold
     settle_seconds: float = 120.0  # excluded after each start from steady-state stats
     short_cycling_starts_per_hour: float = 12.0  # flagged at or above
+    very_short_run_minutes: float = 2.0  # completed runs shorter than this are flagged
     nominal_voltage_v: float = 230.0
     voltage_tolerance_pct: float = 2.0
     nominal_frequency_hz: float | None = None  # None: nearest of 50 / 60 Hz
@@ -36,29 +37,61 @@ class ElectricalDiagnostics:
     findings: list[DiagnosticFinding]
 
 
+def running_state(
+    time: pd.Series, signal: pd.Series, on_threshold: float, off_threshold: float, settle_s: float
+) -> pd.DataFrame:
+    """time, compressor_on (hysteresis on `signal`), start, seconds_since_start, steady.
+
+    steady = on and at least `settle_s` after the start. A run already in progress when the
+    log begins is not counted as a start and is treated as settled.
+    """
+    df = pd.DataFrame({"time": pd.to_datetime(time)}).reset_index(drop=True)
+    on = _compressor_state_hysteresis(signal.reset_index(drop=True), on_threshold, off_threshold)
+    df["compressor_on"] = on.to_numpy()
+    starts = df["compressor_on"] & ~df["compressor_on"].shift(fill_value=True)
+    start_time = df["time"].where(starts).ffill()
+    df["seconds_since_start"] = (df["time"] - start_time).dt.total_seconds()
+    df.loc[~df["compressor_on"], "seconds_since_start"] = np.nan
+    in_progress = df["compressor_on"] & start_time.isna()
+    df["steady"] = df["compressor_on"] & ((df["seconds_since_start"] >= settle_s) | in_progress)
+    df["start"] = starts
+    return df
+
+
 def compressor_state(power: pd.DataFrame, th: ElectricalThresholds) -> pd.DataFrame:
-    """time, compressor_on (hysteresis), seconds_since_start and steady (on and settled)."""
+    """Run state from compressor power (see running_state)."""
     off = (
         th.compressor_off_threshold_w
         if th.compressor_off_threshold_w is not None
         else th.compressor_on_threshold_w * 0.8
     )
-    df = pd.DataFrame({"time": pd.to_datetime(power["time"])}).reset_index(drop=True)
-    on = _compressor_state_hysteresis(
-        power["power_W"].reset_index(drop=True), th.compressor_on_threshold_w, off
+    return running_state(
+        power["time"], power["power_W"], th.compressor_on_threshold_w, off, th.settle_seconds
     )
-    df["compressor_on"] = on.to_numpy()
-    starts = df["compressor_on"] & ~df["compressor_on"].shift(fill_value=False)
-    start_time = df["time"].where(starts).ffill()
-    df["seconds_since_start"] = (df["time"] - start_time).dt.total_seconds()
-    df.loc[~df["compressor_on"], "seconds_since_start"] = np.nan
-    # A run already in progress when the log starts has no known start: treat as settled.
-    in_progress = df["compressor_on"] & start_time.isna()
-    df["steady"] = df["compressor_on"] & (
-        (df["seconds_since_start"] >= th.settle_seconds) | in_progress
+
+
+def short_runs_finding(
+    starts: pd.Series, on_minutes: pd.Series, limit_minutes: float
+) -> DiagnosticFinding | None:
+    """Completed runs shorter than `limit_minutes` (failed start, trip or cut-out)."""
+    short = on_minutes < limit_minutes
+    if not short.any():
+        return None
+    listed = ", ".join(
+        f"{pd.Timestamp(t):%d %b %H:%M:%S} ({m * 60:.0f} s)"
+        for t, m in zip(starts[short].head(5), on_minutes[short].head(5), strict=True)
     )
-    df["start"] = starts
-    return df
+    more = f" and {int(short.sum()) - 5} more" if short.sum() > 5 else ""
+    return DiagnosticFinding(
+        code="very_short_runs",
+        severity="warning",
+        title=f"Very short compressor runs ({int(short.sum())})",
+        detail=(
+            f"Run(s) shorter than {limit_minutes:g} min: {listed}{more}. Suggests a failed "
+            "start, overload/thermal trip, or pressure cut-out. Log faster around these "
+            "starts to see the start current."
+        ),
+    )
 
 
 def _start_events(power: pd.DataFrame, state: pd.DataFrame) -> pd.DataFrame:
@@ -118,6 +151,15 @@ def power_factor_losses(pf: float, power_w: float, voltage_v: float, ref_pf: flo
     }
 
 
+def _starts_per_hour(events: pd.DataFrame, starts: int, hours: float) -> float:
+    """Cycling rate from start-to-start spacing (no log-edge bias); starts/duration if < 3."""
+    if starts >= 3:
+        span_s = (events["start_time"].iloc[-1] - events["start_time"].iloc[0]).total_seconds()
+        if span_s > 0:
+            return (starts - 1) / (span_s / 3600.0)
+    return starts / hours if hours > 0 else 0.0
+
+
 def _band_check(series: pd.Series, nominal: float, tol_pct: float) -> dict[str, Any]:
     s = pd.to_numeric(series, errors="coerce").dropna()
     lo, hi = nominal * (1 - tol_pct / 100.0), nominal * (1 + tol_pct / 100.0)
@@ -166,7 +208,7 @@ def analyse_electrical_diagnostics(
     summary: dict[str, Any] = {
         "duration_hours": hours,
         "starts": starts,
-        "starts_per_hour": starts / hours if hours > 0 else 0.0,
+        "starts_per_hour": _starts_per_hour(events, starts, hours),
         "runtime_percent": float(state["compressor_on"].mean() * 100.0) if len(state) else 0.0,
         "mean_on_minutes": float(complete["on_minutes"].mean()) if len(complete) else None,
         "mean_off_minutes": float(events["off_minutes_before"].mean())
@@ -192,6 +234,10 @@ def analyse_electrical_diagnostics(
     }
 
     findings: list[DiagnosticFinding] = []
+    done = events[events["complete"]]
+    short = short_runs_finding(done["start_time"], done["on_minutes"], th.very_short_run_minutes)
+    if short is not None:
+        findings.append(short)
     if summary["starts_per_hour"] >= th.short_cycling_starts_per_hour:
         findings.append(
             DiagnosticFinding(

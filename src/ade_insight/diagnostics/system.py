@@ -16,20 +16,33 @@ from ade_insight.diagnostics.electrical import (
     ElectricalThresholds,
     analyse_electrical_diagnostics,
 )
+from ade_insight.diagnostics.pressure import (
+    DEFAULT_PRESSURE_THRESHOLDS,
+    PressureThresholds,
+    align_state,
+    analyse_pressure_log,
+)
 from ade_insight.diagnostics.refrigeration import (
+    ATM_PRESSURE_BAR,
     DEFAULT_THRESHOLDS,
     DiagnosticFinding,
     DiagnosticThresholds,
+    RefrigerationSample,
+    compute_refrigeration_metrics,
     compute_temperature_metrics,
+    diagnose_refrigeration,
     diagnose_temperatures,
 )
+from ade_insight.diagnostics.thermo import ThermoProvider
+from ade_insight.io.pressure_log import LIQUID, SUCTION
 
 _AMBIENT_PATTERN = re.compile(r"room\s*temp|ambient", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class SystemDiagnosticResult:
-    """Level 1 system diagnostics: temperature channels + compressor electrical data."""
+    """System diagnostics: temperature channels + compressor electrical data, plus the
+    pressure log when supplied (level 2: full refrigeration metrics)."""
 
     window: dict[str, str | None]
     channels: dict[str, list[str]]  # reading -> source columns
@@ -39,28 +52,18 @@ class SystemDiagnosticResult:
     electrical: dict[str, Any]
     findings: list[dict[str, str]]
     warnings: list[str] = field(default_factory=list)
+    pressure: dict[str, Any] | None = None  # pressure-log summary (level 2)
+    # Pressure-log samples with saturation temps, superheats and subcooling (for plots).
+    timeseries: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in asdict(self).items() if k != "timeseries"}
 
 
 def detect_ambient_column(columns: list[str]) -> str | None:
     if "ROOM TEMP 1" in columns:
         return "ROOM TEMP 1"
     return next((c for c in columns if _AMBIENT_PATTERN.search(str(c))), None)
-
-
-def _steady_mask(temp_time: pd.Series, state: pd.DataFrame, tolerance_s: float) -> pd.Series:
-    """Compressor steady flag for each temperature sample (nearest power sample in time)."""
-    unit = "ns"  # merge_asof needs identical datetime resolution on both sides
-    left = pd.DataFrame({"time": temp_time.dt.as_unit(unit), "_i": range(len(temp_time))})
-    right = state[["time", "steady"]].sort_values("time")
-    right = right.assign(time=right["time"].dt.as_unit(unit))
-    merged = pd.merge_asof(
-        left.sort_values("time"),
-        right,
-        on="time",
-        direction="nearest",
-        tolerance=pd.Timedelta(seconds=tolerance_s),
-    ).sort_values("_i")
-    return merged["steady"].eq(True).reset_index(drop=True)
 
 
 def analyse_system(
@@ -76,11 +79,16 @@ def analyse_system(
     thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
     electrical_thresholds: ElectricalThresholds = DEFAULT_ELECTRICAL_THRESHOLDS,
     align_tolerance_s: float = 30.0,
+    pressure: pd.DataFrame | None = None,
+    thermo: ThermoProvider | None = None,
+    pressure_thresholds: PressureThresholds = DEFAULT_PRESSURE_THRESHOLDS,
 ) -> SystemDiagnosticResult:
     """Steady-state averages over [start, end) of the test's power and temperature logs.
 
     Steady = compressor on and past the settle time after each start (see
     ElectricalThresholds.settle_seconds). Start events are kept in the electrical summary.
+    With `pressure` (from io.pressure_log), `refrigerant` and `thermo`, the full
+    refrigeration metrics are computed from steady-running mean pressures and temperatures.
     """
 
     def clip(df: pd.DataFrame) -> pd.DataFrame:
@@ -111,7 +119,7 @@ def analyse_system(
     else:
         warnings.append("No ambient (room temperature) column found.")
 
-    steady = _steady_mask(frame["time"], elec.state, align_tolerance_s)
+    steady = align_state(frame["time"], elec.state, align_tolerance_s)["steady"]
     if not steady.any():
         warnings.append(
             "No temperature samples coincide with steady compressor running; check that the "
@@ -146,15 +154,72 @@ def analyse_system(
         else None
     )
 
-    findings: list[DiagnosticFinding] = [
-        *elec.findings,
-        *diagnose_temperatures(
+    findings: list[DiagnosticFinding] = list(elec.findings)
+    pressure_summary: dict[str, Any] | None = None
+    timeseries: pd.DataFrame | None = None
+    refrigeration_findings: list[DiagnosticFinding] | None = None
+    if pressure is not None:
+        if not refrigerant or thermo is None:
+            raise ValueError("A refrigerant and thermo provider are needed with a pressure log.")
+        pa = analyse_pressure_log(
+            clip(pressure),
+            refrigerant,
+            thermo,
+            state=elec.state,
+            thresholds=thresholds,
+            pressure_thresholds=pressure_thresholds,
+            align_tolerance_s=align_tolerance_s,
+        )
+        pressure_summary = pa.summary
+        warnings.extend(pa.warnings)
+        timeseries = _with_temperature_derived(pa.timeseries, frame, align_tolerance_s)
+        steady_p = pa.summary["steady"]
+        if steady_p[SUCTION] is None or steady_p[LIQUID] is None:
+            warnings.append("No steady-running pressure samples; refrigeration metrics skipped.")
+        else:
+            metrics.update({k: v for k, v in steady_p.items() if k not in (SUCTION, LIQUID)})
+            metrics[SUCTION], metrics[LIQUID] = steady_p[SUCTION], steady_p[LIQUID]
+            missing = [
+                label
+                for key, label in (
+                    ("suction_line_temp_c", "F11 compressor suction"),
+                    ("liquid_line_temp_c", "F4 condenser outlet"),
+                )
+                if readings.get(key) is None
+            ]
+            if missing:
+                warnings.append(
+                    f"Superheat/subcooling need {' and '.join(missing)}; showing saturation "
+                    "metrics only."
+                )
+            else:
+                sample = RefrigerationSample(
+                    refrigerant=refrigerant,
+                    suction_pressure_bar_g=steady_p[SUCTION] - ATM_PRESSURE_BAR,
+                    liquid_pressure_bar_g=steady_p[LIQUID] - ATM_PRESSURE_BAR,
+                    evaporator_airflow_m3h=evaporator_airflow_m3h,
+                    condenser_airflow_m3h=condenser_airflow_m3h,
+                    **{k: v for k, v in readings.items() if k in _SAMPLE_FIELDS},
+                )
+                full = compute_refrigeration_metrics(sample, thermo)
+                metrics.update(asdict(full))
+                refrigeration_findings = [
+                    f
+                    for f in diagnose_refrigeration(full, thresholds, sample=sample)
+                    if f.code != "no_rule_triggered"
+                ]
+        codes = {f.code for f in refrigeration_findings or []}
+        findings.extend(f for f in pa.findings if f.code not in codes)
+    findings.extend(
+        refrigeration_findings
+        if refrigeration_findings is not None
+        else diagnose_temperatures(
             metrics,
             thresholds,
             refrigerant=refrigerant,
             discharge_temp_c=readings.get("discharge_temp_c"),
-        ),
-    ]
+        )
+    )
     if not findings:
         findings.append(
             DiagnosticFinding(
@@ -175,4 +240,41 @@ def analyse_system(
         electrical=elec.summary,
         findings=[asdict(f) for f in findings],
         warnings=warnings,
+        pressure=pressure_summary,
+        timeseries=timeseries,
     )
+
+
+_SAMPLE_FIELDS = set(RefrigerationSample.__dataclass_fields__) - {
+    "refrigerant",
+    "suction_pressure_bar_g",
+    "liquid_pressure_bar_g",
+    "evaporator_airflow_m3h",
+    "condenser_airflow_m3h",
+}
+
+
+def _with_temperature_derived(
+    ts: pd.DataFrame, frame: pd.DataFrame, tolerance_s: float
+) -> pd.DataFrame:
+    """Join the nearest temperature sample to each pressure sample; add superheats/subcooling."""
+    unit = "ns"
+    left = ts.assign(time=pd.to_datetime(ts["time"]).dt.as_unit(unit))
+    right = frame.assign(time=pd.to_datetime(frame["time"]).dt.as_unit(unit)).sort_values("time")
+    out = pd.merge_asof(
+        left.sort_values("time"),
+        right,
+        on="time",
+        direction="nearest",
+        tolerance=pd.Timedelta(seconds=tolerance_s),
+    )
+    derived = {
+        "compressor_superheat_k": ("suction_line_temp_c", "evaporating_temp_c", 1),
+        "evaporator_superheat_k": ("evaporator_outlet_temp_c", "evaporating_temp_c", 1),
+        "subcooling_k": ("liquid_line_temp_c", "condensing_temp_c", -1),
+        "discharge_superheat_k": ("discharge_temp_c", "condensing_dew_temp_c", 1),
+    }
+    for name, (temp_col, sat_col, sign) in derived.items():
+        if temp_col in out:
+            out[name] = sign * (out[temp_col] - out[sat_col])
+    return out

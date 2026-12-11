@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -77,13 +79,13 @@ def test_compressor_state_excludes_settle_time():
 def test_electrical_ok_cycle_has_no_findings():
     diag = analyse_electrical_diagnostics(_power([(10, 10)] * 6))
     s = diag.summary
-    assert s["starts"] == 6
+    assert s["starts"] == 5  # the run in progress when the log begins is not a start
     assert s["runtime_percent"] == pytest.approx(50.0, abs=1)
     assert s["mean_on_minutes"] == pytest.approx(10.0)
     assert s["mean_off_minutes"] == pytest.approx(10.0)
     assert s["frequency"]["nominal"] == 50.0
     assert diag.findings == []
-    assert len(diag.start_events) == 6
+    assert len(diag.start_events) == 5
 
 
 def test_short_cycling_flagged_at_12_starts_per_hour():
@@ -189,11 +191,168 @@ def test_analyse_system_warns_when_logs_do_not_overlap():
 
 
 def test_power_parser_reads_supply_frequency():
-    from pathlib import Path
-
     from ade_insight.io.power_txt import parse_power_txt_si
 
     path = Path(__file__).parent / "data/Tec_50_60_CC4_M1_energy_ListMeas-20251203092727-001.txt"
     hz = parse_power_txt_si(path)["frequency_Hz"].dropna()
     assert len(hz) > 1000
     assert 49.5 < hz.mean() < 50.5
+
+
+# --- Level 2: pressure log ----------------------------------------------------------------
+
+SAMPLE_PRESSURE_LOG = Path(__file__).parent / "data/SavedData_20-01-26___14-53-46.csv"
+
+
+def test_parse_pressure_log_sample_file():
+    from ade_insight.io.pressure_log import LIQUID, SUCTION, parse_pressure_log
+
+    log, rep = parse_pressure_log(SAMPLE_PRESSURE_LOG)
+    assert len(log) == 1911
+    assert rep.units == {SUCTION: "bar abs", LIQUID: "bar abs"}
+    assert rep.warnings == []
+    assert "Milliseconds" in rep.time_source
+    assert log["time"].iloc[0] == pd.Timestamp("2026-01-20 09:35:21.240", tz="Europe/London")
+    assert log[SUCTION].iloc[0] == pytest.approx(2.313)  # BarA: no atmospheric offset
+    assert log[LIQUID].iloc[-1] == pytest.approx(4.439)
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "expected_abs"),
+    [
+        ("Suction pressure (barg)", 1.0, 2.01325),
+        ("Suction pressure (BarA)", 1.0, 1.0),
+        ("Suction pressure (kPa)", 100.0, 2.01325),
+        ("Suction pressure (psig)", 14.5038, 2.01325),
+    ],
+)
+def test_parse_pressure_log_units(tmp_path, header, value, expected_abs):
+    from ade_insight.io.pressure_log import SUCTION, parse_pressure_log
+
+    f = tmp_path / "p.csv"
+    f.write_text(
+        f"Date,Time,{header},Liquid line pressure (barg)\n"
+        f"20/01/26,09:00:00,{value},5\n20/01/26,09:00:10,{value},5\n"
+    )
+    log, _ = parse_pressure_log(f)
+    assert log[SUCTION].iloc[0] == pytest.approx(expected_abs, abs=1e-4)
+    assert log["time"].iloc[0].day == 20
+
+
+def test_analyse_pressure_log_sample_r600a():
+    from ade_insight.diagnostics.pressure import analyse_pressure_log
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+    from ade_insight.io.pressure_log import parse_pressure_log
+
+    log, _ = parse_pressure_log(SAMPLE_PRESSURE_LOG)
+    a = analyse_pressure_log(log, "R600a", TableThermoProvider())
+    s = a.summary
+    assert s["running_state_source"].startswith("pressure difference")
+    assert s["starts"] == 4
+    minutes = [r["minutes"] for r in s["runs"]]
+    assert minutes == pytest.approx([38.8, 0.5, 31.3, 1.7], abs=0.2)  # 13:52 start ~30 s
+    assert 20 < s["runtime_percent"] < 25  # runs end at the suction minimum, not equalisation
+    assert -28 < s["steady"]["evaporating_temp_c"] < -25
+    assert 34 < s["steady"]["condensing_temp_c"] < 37
+    assert s["transducer_offset"]["offset_bar"] == pytest.approx(0.022, abs=0.005)
+    codes = [f.code for f in a.findings]
+    assert codes == ["very_short_runs", "high_pressure_ratio"]
+    assert "20 Jan 13:52:50" in a.findings[0].detail
+    assert a.warnings == []
+    assert a.timeseries["evaporating_temp_c"].notna().all()
+
+
+def test_transducer_offset_flagged():
+    from ade_insight.diagnostics.pressure import analyse_pressure_log
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+    from ade_insight.io.pressure_log import LIQUID, SUCTION
+
+    t = pd.date_range(T0, periods=360, freq="10s")
+    running = np.arange(360) < 120  # 20 min on, 40 min off
+    log = pd.DataFrame(
+        {
+            "time": t,
+            SUCTION: np.where(running, 0.6, 2.2),
+            LIQUID: np.where(running, 4.6, 2.0),  # high side reads 0.2 bar low at rest
+        }
+    )
+    a = analyse_pressure_log(log, "R600a", TableThermoProvider())
+    assert "pressure_transducer_offset" in [f.code for f in a.findings]
+    assert a.summary["transducer_offset"]["offset_bar"] == pytest.approx(0.2)
+
+
+def test_analyse_system_level2_full_metrics():
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+    from ade_insight.io.pressure_log import LIQUID, SUCTION
+
+    power = _power([(10, 10)] * 6)
+    on = (power["power_W"] > 50).to_numpy()
+    pressure = pd.DataFrame(
+        {
+            "time": power["time"],
+            SUCTION: np.where(on, 0.6, 2.0),
+            LIQUID: np.where(on, 4.6, 2.0),
+        }
+    )
+    thermo = TableThermoProvider()
+    result = analyse_system(
+        power, _temps(power), refrigerant="R600a", pressure=pressure, thermo=thermo
+    )
+    m = result.metrics
+    evap = thermo.saturation_temperature_c(refrigerant="R600a", pressure_kpa_abs=60.0, quality=1.0)
+    cond = thermo.saturation_temperature_c(refrigerant="R600a", pressure_kpa_abs=460.0, quality=0.0)
+    assert m["evaporating_temp_c"] == pytest.approx(evap)
+    assert m["superheat_k"] == pytest.approx(2.0 - evap)  # F11 (suction comp) = 2 °C
+    assert m["evaporator_superheat_k"] == pytest.approx(-14.0 - evap)  # F2
+    assert m["subcooling_k"] == pytest.approx(cond - 35.0)  # F4
+    assert m["pressure_ratio"] == pytest.approx(4.6 / 0.6)
+    assert m["compressor_power_w"] == pytest.approx(200.0)
+    assert result.pressure["running_state_source"] == "power log"
+    ts = result.timeseries
+    steady = ts[ts["steady"]]
+    assert steady["compressor_superheat_k"].mean() == pytest.approx(2.0 - evap)
+    assert "timeseries" not in result.to_dict()
+
+
+def test_analyse_system_level2_without_suction_probe_gives_saturation_only():
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+    from ade_insight.io.pressure_log import LIQUID, SUCTION
+
+    power = _power([(10, 10)] * 3)
+    pressure = pd.DataFrame({"time": power["time"], SUCTION: 0.6, LIQUID: 4.6})
+    temps = _temps(power).drop(columns=["suction comp"])
+    result = analyse_system(
+        power, temps, refrigerant="R600a", pressure=pressure, thermo=TableThermoProvider()
+    )
+    assert result.metrics["evaporating_temp_c"] is not None
+    assert "superheat_k" not in result.metrics
+    assert any("F11" in w for w in result.warnings)
+
+
+def test_very_short_run_flagged_from_power():
+    diag = analyse_electrical_diagnostics(_power([(0, 10), (1, 10), (10, 10)]))
+    (finding,) = [f for f in diag.findings if f.code == "very_short_runs"]
+    assert "(60 s)" in finding.detail
+
+
+def test_cli_pressure_log_writes_outputs(tmp_path):
+    from typer.testing import CliRunner
+
+    from ade_insight.cli.app import app
+
+    res = CliRunner().invoke(
+        app,
+        [
+            "diagnostics",
+            "pressure-log",
+            str(SAMPLE_PRESSURE_LOG),
+            "--refrigerant",
+            "R600a",
+            "--out-dir",
+            str(tmp_path),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "Very short compressor runs" in res.output
+    for name in ("summary.json", "timeseries.csv", "pressure_timeseries.png"):
+        assert (tmp_path / name).stat().st_size > 0

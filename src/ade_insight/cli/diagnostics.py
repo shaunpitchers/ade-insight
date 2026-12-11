@@ -76,3 +76,103 @@ def refrigeration(
             values_by_id=values,
         )
         typer.echo(f"Annotated schematic: {schematic_target}")
+
+
+def _write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+
+def _echo_findings(findings: list[dict], warnings: list[str]) -> None:
+    for f in findings:
+        typer.echo(f"[{f['severity']}] {f['title']}: {f['detail']}")
+    for w in warnings:
+        typer.echo(f"Warning: {w}")
+
+
+@app.command("pressure-log")
+def pressure_log(
+    path: Path = typer.Argument(..., exists=True, help="Pressure logger CSV export"),
+    refrigerant: str = typer.Option(..., "--refrigerant"),
+    refprop_root: str | None = typer.Option(None, "--refprop-root"),
+    out_dir: Path = typer.Option(Path("out/diagnostics/pressure"), "--out-dir"),
+) -> None:
+    """Pressure log on its own: saturation temps, cycles (from pressure difference),
+    transducer zero check, and a time plot."""
+    from dataclasses import asdict
+
+    from ade_insight.diagnostics.plots import plot_pressure_diagnostics
+    from ade_insight.diagnostics.pressure import analyse_pressure_log
+    from ade_insight.io.pressure_log import parse_pressure_log
+
+    log, report = parse_pressure_log(path)
+    thermo = get_thermo_provider(refprop_root)
+    typer.echo(f"Thermo source: {getattr(thermo, 'source_name', type(thermo).__name__)}")
+    a = analyse_pressure_log(log, refrigerant, thermo)
+    findings = [asdict(f) for f in a.findings]
+    _write_json(
+        out_dir / "summary.json",
+        {
+            "parse": asdict(report),
+            "summary": a.summary,
+            "findings": findings,
+            "warnings": a.warnings,
+        },
+    )
+    a.timeseries.to_csv(out_dir / "timeseries.csv", index=False)
+    plot = plot_pressure_diagnostics(
+        a.timeseries, out_dir / "pressure_timeseries.png", title=f"{path.name} ({refrigerant})"
+    )
+    steady = a.summary["steady"]
+    if steady["evaporating_temp_c"] is not None:
+        typer.echo(
+            f"Steady running: evaporating {steady['evaporating_temp_c']:.1f} °C, condensing "
+            f"{steady['condensing_temp_c']:.1f} °C, ratio {steady['pressure_ratio']:.2f}:1"
+        )
+    _echo_findings(findings, report.warnings + a.warnings)
+    typer.echo(f"Wrote {out_dir / 'summary.json'} and {plot}")
+
+
+@app.command("system")
+def system(
+    power_txt: Path = typer.Option(..., "--power", exists=True, help="Power analyser TXT"),
+    temp_csv: Path = typer.Option(..., "--temps", exists=True, help="Temperature CSV (F1-F12)"),
+    pressure_csv: Path | None = typer.Option(None, "--pressure", exists=True),
+    refrigerant: str | None = typer.Option(None, "--refrigerant"),
+    evaporator_airflow_m3h: float | None = typer.Option(None, "--evaporator-airflow-m3h"),
+    condenser_airflow_m3h: float | None = typer.Option(None, "--condenser-airflow-m3h"),
+    nominal_voltage_v: float = typer.Option(230.0, "--nominal-voltage"),
+    refprop_root: str | None = typer.Option(None, "--refprop-root"),
+    out_dir: Path = typer.Option(Path("out/diagnostics/system"), "--out-dir"),
+) -> None:
+    """Full-system diagnostics from the test's power + temperature logs (+ pressure log)."""
+    from ade_insight.diagnostics.electrical import ElectricalThresholds
+    from ade_insight.diagnostics.plots import plot_pressure_diagnostics
+    from ade_insight.diagnostics.system import analyse_system
+    from ade_insight.io.power_txt import parse_power_txt_si
+    from ade_insight.io.pressure_log import parse_pressure_log
+    from ade_insight.io.temp_csv import parse_temp_rh_csv
+
+    if pressure_csv is not None and not refrigerant:
+        raise typer.BadParameter("--refrigerant is required with --pressure")
+    temps, _ = parse_temp_rh_csv(temp_csv)
+    pressure = parse_pressure_log(pressure_csv)[0] if pressure_csv is not None else None
+    thermo = get_thermo_provider(refprop_root) if pressure is not None else None
+    result = analyse_system(
+        parse_power_txt_si(power_txt),
+        temps,
+        refrigerant=refrigerant,
+        evaporator_airflow_m3h=evaporator_airflow_m3h,
+        condenser_airflow_m3h=condenser_airflow_m3h,
+        pressure=pressure,
+        thermo=thermo,
+        electrical_thresholds=ElectricalThresholds(nominal_voltage_v=nominal_voltage_v),
+    )
+    _write_json(out_dir / "summary.json", result.to_dict())
+    if result.timeseries is not None:
+        result.timeseries.to_csv(out_dir / "timeseries.csv", index=False)
+        plot_pressure_diagnostics(
+            result.timeseries, out_dir / "pressure_timeseries.png", title=f"{refrigerant}"
+        )
+    _echo_findings(result.findings, result.warnings)
+    typer.echo(f"Wrote {out_dir / 'summary.json'}")
