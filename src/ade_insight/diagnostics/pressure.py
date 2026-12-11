@@ -127,11 +127,7 @@ def analyse_pressure_log(
             )
 
     if state is None:
-        dp = ts[LIQUID] - ts[SUCTION]
-        run = running_state(
-            ts["time"], dp, th.running_dp_on_bar, th.running_dp_off_bar, th.settle_seconds
-        )
-        run = _trim_runs_at_suction_minimum(run, ts[SUCTION], th.stop_suction_margin_bar)
+        run = pressure_running_state(ts, th)
         state_source = "pressure difference (runs end at minimum suction pressure)"
     else:
         run = align_state(ts["time"], state, align_tolerance_s)
@@ -225,6 +221,77 @@ def analyse_pressure_log(
     return PressureAnalysis(summary, ts, findings, warnings)
 
 
+def pressure_running_state(
+    log: pd.DataFrame, th: PressureThresholds = DEFAULT_PRESSURE_THRESHOLDS
+) -> pd.DataFrame:
+    """Compressor state from the pressure difference, runs cut at minimum suction."""
+    dp = log[LIQUID] - log[SUCTION]
+    run = running_state(
+        log["time"], dp, th.running_dp_on_bar, th.running_dp_off_bar, th.settle_seconds
+    )
+    return _trim_runs_at_suction_minimum(run, log[SUCTION], th.stop_suction_margin_bar)
+
+
+def _start_seconds(time: pd.Series, on: np.ndarray) -> np.ndarray:
+    starts = on & ~np.r_[True, on[:-1]]
+    t = pd.to_datetime(time)[starts]
+    return (t - pd.Timestamp("2000-01-01", tz=t.dt.tz)).dt.total_seconds().to_numpy()
+
+
+def estimate_time_offset(
+    pressure_log: pd.DataFrame,
+    power_state: pd.DataFrame,
+    *,
+    max_offset_s: float = 2 * 3600.0,
+    tolerance_s: float = 30.0,
+    th: PressureThresholds = DEFAULT_PRESSURE_THRESHOLDS,
+) -> dict[str, Any]:
+    """Offset (s) to add to the pressure-log clock so its compressor starts line up with the
+    power log's. Each start pair gives a candidate; the one matching most starts wins, ties
+    going to the smallest shift (the clocks are synced by hand, so small offsets are likely).
+    """
+    p = _start_seconds(
+        pressure_log["time"], pressure_running_state(pressure_log, th)["compressor_on"].to_numpy()
+    )
+    q = np.sort(
+        _start_seconds(power_state["time"], power_state["compressor_on"].to_numpy(dtype=bool))
+    )
+    result: dict[str, Any] = {
+        "offset_s": None,
+        "matched_starts": 0,
+        "pressure_starts": len(p),
+        "power_starts": len(q),
+    }
+    if len(p) == 0 or len(q) == 0:
+        return result
+    candidates = (q[None, :] - p[:, None]).ravel()
+    candidates = candidates[np.abs(candidates) <= max_offset_s]
+    best: tuple[int, float, float] | None = None  # (matches, -|offset|, offset)
+    for d in np.unique(np.round(candidates)):
+        shifted = p + d
+        idx = np.clip(np.searchsorted(q, shifted), 1, len(q) - 1)
+        nearest = np.minimum(np.abs(q[idx] - shifted), np.abs(q[idx - 1] - shifted))
+        hit = nearest <= tolerance_s
+        key = (int(hit.sum()), -abs(d), float(d))
+        if best is None or key[:2] > best[:2]:
+            best = key
+    if best is None or best[0] == 0:
+        return result
+    # Refine: median residual of the matched starts.
+    d = best[2]
+    shifted = p + d
+    idx = np.clip(np.searchsorted(q, shifted), 1, len(q) - 1)
+    left, right = q[idx - 1] - shifted, q[idx] - shifted
+    resid = np.where(np.abs(left) < np.abs(right), left, right)
+    matched = np.abs(resid) <= tolerance_s
+    result.update(
+        offset_s=float(d + np.median(resid[matched])),
+        matched_starts=int(matched.sum()),
+        match_fraction=float(matched.sum() / min(len(p), len(q))),
+    )
+    return result
+
+
 def _runs(t: pd.Series, on: np.ndarray) -> pd.DataFrame:
     """Start time, minutes and completeness of each run (log-start run excluded)."""
     rows = []
@@ -264,21 +331,27 @@ def _trim_runs_at_suction_minimum(
 
 
 def align_state(time: pd.Series, state: pd.DataFrame, tolerance_s: float) -> pd.DataFrame:
-    """compressor_on/steady for each `time`, from the nearest `state` row within tolerance."""
+    """compressor_on (nearest `state` row) and steady for each `time`.
+
+    steady requires the `state` rows on both sides (within tolerance) to be steady, so
+    samples straddling a start or stop are excluded even with a small clock error.
+    """
     unit = "ns"
     left = pd.DataFrame({"time": pd.to_datetime(time).dt.as_unit(unit), "_i": range(len(time))})
+    left = left.sort_values("time")
     right = state[["time", "compressor_on", "steady"]].sort_values("time")
     right = right.assign(time=pd.to_datetime(right["time"]).dt.as_unit(unit))
-    merged = pd.merge_asof(
-        left.sort_values("time"),
-        right,
-        on="time",
-        direction="nearest",
-        tolerance=pd.Timedelta(seconds=tolerance_s),
-    ).sort_values("_i")
+    tol = pd.Timedelta(seconds=tolerance_s)
+
+    def merge(direction: str) -> pd.DataFrame:
+        return pd.merge_asof(
+            left, right, on="time", direction=direction, tolerance=tol
+        ).sort_values("_i")
+
+    nearest, before, after = merge("nearest"), merge("backward"), merge("forward")
     return pd.DataFrame(
         {
-            "compressor_on": merged["compressor_on"].eq(True).to_numpy(),
-            "steady": merged["steady"].eq(True).to_numpy(),
+            "compressor_on": nearest["compressor_on"].eq(True).to_numpy(),
+            "steady": (before["steady"].eq(True) & after["steady"].eq(True)).to_numpy(),
         }
     )

@@ -26,28 +26,29 @@ class PressureLogReport:
 
 
 def to_bar_abs(values: pd.Series, unit: str | None) -> tuple[pd.Series, str, str | None]:
-    """Convert to bar abs. Returns (values, unit used, warning or None)."""
+    """Convert to bar abs. Returns (values, unit used, warning or None).
+
+    The pressure loggers record absolute pressure, so a unit without an explicit gauge
+    marker (barg, psig) is taken as absolute.
+    """
     v = pd.to_numeric(values, errors="coerce")
-    warning = None
-    if unit is None or unit == "bar":
-        unit_used = "bar g" if unit is None else "bar"
-        warning = (
-            f"Pressure unit not stated in the column name; assumed {unit_used} (gauge)."
-            if unit is None
-            else "Pressure in 'bar' without g/a; assumed gauge."
-        )
-        return v + ATM_BAR, unit_used, warning
     conversions = {
         "bar abs": lambda x: x,
-        "bar g": lambda x: x + ATM_BAR,
-        "kpa": lambda x: x / 100.0 + ATM_BAR,  # transducers usually read gauge
-        "mpa": lambda x: x * 10.0 + ATM_BAR,
+        "bar": lambda x: x,
+        "kpa": lambda x: x / 100.0,
+        "mpa": lambda x: x * 10.0,
         "psi abs": lambda x: x * _PSI_TO_BAR,
+        "psi": lambda x: x * _PSI_TO_BAR,
+        "bar g": lambda x: x + ATM_BAR,
         "psi g": lambda x: x * _PSI_TO_BAR + ATM_BAR,
-        "psi": lambda x: x * _PSI_TO_BAR + ATM_BAR,
     }
-    if unit in {"kpa", "mpa", "psi"}:
-        warning = f"Pressure in {unit} without g/a; assumed gauge."
+    if unit is None:
+        return v, "bar abs", "Pressure unit not stated in the column name; assumed bar abs."
+    warning = (
+        f"Pressure in {unit} without g/a; assumed absolute."
+        if unit in {"bar", "kpa", "mpa", "psi"}
+        else None
+    )
     return conversions[unit](v), unit, warning
 
 
@@ -86,16 +87,21 @@ def _parse_time(df: pd.DataFrame, tz: str) -> tuple[pd.Series, str]:
 
 
 def parse_pressure_log(
-    path: str | Path, *, tz: str = "Europe/London"
+    path: str | Path, *, tz: str = "Europe/London", time_offset_seconds: float = 0.0
 ) -> tuple[pd.DataFrame, PressureLogReport]:
     """Parse a logger export with suction/high-side pressures.
 
     Only time and pressure columns are used; logger-calculated columns (saturation
     temperatures, superheat etc.) are ignored and recalculated from the pressures.
+    `time_offset_seconds` is added to the logger clock (the logger is not synced to the
+    power analyser; see diagnostics.pressure.estimate_time_offset).
     """
     df = pd.read_csv(Path(path), encoding="utf-8-sig", sep=None, engine="python")
     df.columns = [str(c).strip() for c in df.columns]
     t, time_source = _parse_time(df, tz)
+    if time_offset_seconds:
+        t = t + pd.Timedelta(seconds=float(time_offset_seconds))
+        time_source += f" {time_offset_seconds:+g} s offset"
 
     det = detect_refrigeration_columns(df.columns)
     roles = {SUCTION: "suction_pressure", LIQUID: "liquid_pressure"}

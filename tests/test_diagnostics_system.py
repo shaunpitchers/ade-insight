@@ -222,7 +222,9 @@ def test_parse_pressure_log_sample_file():
     [
         ("Suction pressure (barg)", 1.0, 2.01325),
         ("Suction pressure (BarA)", 1.0, 1.0),
-        ("Suction pressure (kPa)", 100.0, 2.01325),
+        ("Suction pressure (kPa)", 100.0, 1.0),  # loggers record absolute
+        ("Suction pressure (bar)", 1.0, 1.0),
+        ("Suction pressure", 1.0, 1.0),
         ("Suction pressure (psig)", 14.5038, 2.01325),
     ],
 )
@@ -356,3 +358,64 @@ def test_cli_pressure_log_writes_outputs(tmp_path):
     assert "Very short compressor runs" in res.output
     for name in ("summary.json", "timeseries.csv", "pressure_timeseries.png"):
         assert (tmp_path / name).stat().st_size > 0
+
+
+def test_freezer_preset_accepts_r600a_freezer_pressure_ratio():
+    from ade_insight.diagnostics.pressure import analyse_pressure_log
+    from ade_insight.diagnostics.refrigeration import THRESHOLD_PRESETS
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+    from ade_insight.io.pressure_log import parse_pressure_log
+
+    log, _ = parse_pressure_log(SAMPLE_PRESSURE_LOG)
+    a = analyse_pressure_log(
+        log, "R600a", TableThermoProvider(), thresholds=THRESHOLD_PRESETS["Freezer"]
+    )
+    assert [f.code for f in a.findings] == ["very_short_runs"]
+
+
+IRREGULAR = [(10, 7), (8, 12), (15, 5), (6, 9), (12, 11), (9, 6), (11, 14), (7, 8)]
+
+
+def _pressure_from_power(power: pd.DataFrame, clock_error_s: float) -> pd.DataFrame:
+    """Pressure log of the same run, recorded by a logger whose clock is `clock_error_s` out."""
+    from ade_insight.io.pressure_log import LIQUID, SUCTION
+
+    on = (power["power_W"] > 50).to_numpy()
+    return pd.DataFrame(
+        {
+            "time": power["time"] + pd.Timedelta(seconds=clock_error_s),
+            SUCTION: np.where(on, 0.6, 2.0),
+            LIQUID: np.where(on, 4.6, 2.0),
+        }
+    )
+
+
+def test_estimate_time_offset_from_compressor_starts():
+    from ade_insight.diagnostics.pressure import estimate_time_offset
+
+    power = _power(IRREGULAR)
+    state = compressor_state(power, ElectricalThresholds())
+    sync = estimate_time_offset(_pressure_from_power(power, -437.0), state)
+    assert sync["offset_s"] == pytest.approx(437.0, abs=10)
+    assert sync["matched_starts"] == 7
+
+
+def test_analyse_system_pressure_offset_manual_and_auto():
+    from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+
+    power = _power(IRREGULAR)
+    pressure = _pressure_from_power(power, -437.0)
+    kw = {"refrigerant": "R600a", "pressure": pressure, "thermo": TableThermoProvider()}
+
+    unsynced = analyse_system(power, _temps(power), **kw)
+    assert any("+437 s" in w for w in unsynced.warnings)
+
+    auto = analyse_system(power, _temps(power), auto_sync_pressure=True, **kw)
+    sync = auto.pressure["time_sync"]
+    assert sync["total_offset_s"] == pytest.approx(437.0, abs=10)
+    assert not any("out from the power log" in w for w in auto.warnings)
+    assert auto.metrics["pressure_ratio"] == pytest.approx(4.6 / 0.6)
+
+    manual = analyse_system(power, _temps(power), pressure_offset_s=430.0, **kw)
+    assert manual.pressure["time_sync"]["offset_s"] == pytest.approx(7.0, abs=10)
+    assert manual.metrics["pressure_ratio"] == pytest.approx(4.6 / 0.6)

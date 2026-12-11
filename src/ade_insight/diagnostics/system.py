@@ -21,6 +21,7 @@ from ade_insight.diagnostics.pressure import (
     PressureThresholds,
     align_state,
     analyse_pressure_log,
+    estimate_time_offset,
 )
 from ade_insight.diagnostics.refrigeration import (
     ATM_PRESSURE_BAR,
@@ -82,6 +83,9 @@ def analyse_system(
     pressure: pd.DataFrame | None = None,
     thermo: ThermoProvider | None = None,
     pressure_thresholds: PressureThresholds = DEFAULT_PRESSURE_THRESHOLDS,
+    pressure_offset_s: float = 0.0,
+    auto_sync_pressure: bool = False,
+    min_sync_matches: int = 3,
 ) -> SystemDiagnosticResult:
     """Steady-state averages over [start, end) of the test's power and temperature logs.
 
@@ -89,6 +93,9 @@ def analyse_system(
     ElectricalThresholds.settle_seconds). Start events are kept in the electrical summary.
     With `pressure` (from io.pressure_log), `refrigerant` and `thermo`, the full
     refrigeration metrics are computed from steady-running mean pressures and temperatures.
+    The pressure logger is synced by hand: `pressure_offset_s` is added to its clock, and
+    with `auto_sync_pressure` the residual offset estimated from matching compressor starts
+    (power vs pressure) is applied as well.
     """
 
     def clip(df: pd.DataFrame) -> pd.DataFrame:
@@ -161,6 +168,27 @@ def analyse_system(
     if pressure is not None:
         if not refrigerant or thermo is None:
             raise ValueError("A refrigerant and thermo provider are needed with a pressure log.")
+        pressure = pressure.assign(
+            time=pd.to_datetime(pressure["time"]) + pd.Timedelta(seconds=pressure_offset_s)
+        )
+        sync = estimate_time_offset(pressure, elec.state, th=pressure_thresholds)
+        est = sync["offset_s"]
+        usable = est is not None and sync["matched_starts"] >= min_sync_matches
+        applied = 0.0
+        if auto_sync_pressure and usable:
+            applied = est
+            pressure = pressure.assign(time=pressure["time"] + pd.Timedelta(seconds=est))
+        elif auto_sync_pressure:
+            warnings.append(
+                f"Auto-sync: only {sync['matched_starts']} compressor starts matched between "
+                "the pressure and power logs; no extra offset applied."
+            )
+        elif usable and abs(est) > align_tolerance_s:
+            warnings.append(
+                f"Pressure log looks {est:+.0f} s out from the power log "
+                f"({sync['matched_starts']} matching compressor starts). Enable auto-sync or "
+                f"set the pressure offset to {pressure_offset_s + est:+.0f} s."
+            )
         pa = analyse_pressure_log(
             clip(pressure),
             refrigerant,
@@ -170,7 +198,15 @@ def analyse_system(
             pressure_thresholds=pressure_thresholds,
             align_tolerance_s=align_tolerance_s,
         )
-        pressure_summary = pa.summary
+        pressure_summary = {
+            **pa.summary,
+            "time_sync": {
+                **sync,
+                "manual_offset_s": pressure_offset_s,
+                "auto_offset_applied_s": applied,
+                "total_offset_s": pressure_offset_s + applied,
+            },
+        }
         warnings.extend(pa.warnings)
         timeseries = _with_temperature_derived(pa.timeseries, frame, align_tolerance_s)
         steady_p = pa.summary["steady"]

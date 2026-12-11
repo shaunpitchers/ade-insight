@@ -85,7 +85,7 @@ def short_runs_finding(
     return DiagnosticFinding(
         code="very_short_runs",
         severity="warning",
-        title=f"Very short compressor runs ({int(short.sum())})",
+        title=f"Very short compressor runs / failed starts ({int(short.sum())})",
         detail=(
             f"Run(s) shorter than {limit_minutes:g} min: {listed}{more}. Suggests a failed "
             "start, overload/thermal trip, or pressure cut-out. Log faster around these "

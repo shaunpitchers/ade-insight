@@ -94,6 +94,7 @@ def _echo_findings(findings: list[dict], warnings: list[str]) -> None:
 def pressure_log(
     path: Path = typer.Argument(..., exists=True, help="Pressure logger CSV export"),
     refrigerant: str = typer.Option(..., "--refrigerant"),
+    preset: str = typer.Option("Default", "--preset", help="Threshold preset: Default, Freezer"),
     refprop_root: str | None = typer.Option(None, "--refprop-root"),
     out_dir: Path = typer.Option(Path("out/diagnostics/pressure"), "--out-dir"),
 ) -> None:
@@ -108,7 +109,11 @@ def pressure_log(
     log, report = parse_pressure_log(path)
     thermo = get_thermo_provider(refprop_root)
     typer.echo(f"Thermo source: {getattr(thermo, 'source_name', type(thermo).__name__)}")
-    a = analyse_pressure_log(log, refrigerant, thermo)
+    from ade_insight.diagnostics.refrigeration import THRESHOLD_PRESETS
+
+    if preset not in THRESHOLD_PRESETS:
+        raise typer.BadParameter(f"--preset must be one of {', '.join(THRESHOLD_PRESETS)}")
+    a = analyse_pressure_log(log, refrigerant, thermo, thresholds=THRESHOLD_PRESETS[preset])
     findings = [asdict(f) for f in a.findings]
     _write_json(
         out_dir / "summary.json",
@@ -138,6 +143,13 @@ def system(
     power_txt: Path = typer.Option(..., "--power", exists=True, help="Power analyser TXT"),
     temp_csv: Path = typer.Option(..., "--temps", exists=True, help="Temperature CSV (F1-F12)"),
     pressure_csv: Path | None = typer.Option(None, "--pressure", exists=True),
+    pressure_offset_s: float = typer.Option(
+        0.0, "--pressure-offset-s", help="Seconds added to the pressure logger clock"
+    ),
+    auto_sync: bool = typer.Option(
+        False, "--auto-sync", help="Also apply the offset estimated from compressor starts"
+    ),
+    preset: str = typer.Option("Default", "--preset", help="Threshold preset: Default, Freezer"),
     refrigerant: str | None = typer.Option(None, "--refrigerant"),
     evaporator_airflow_m3h: float | None = typer.Option(None, "--evaporator-airflow-m3h"),
     condenser_airflow_m3h: float | None = typer.Option(None, "--condenser-airflow-m3h"),
@@ -148,11 +160,14 @@ def system(
     """Full-system diagnostics from the test's power + temperature logs (+ pressure log)."""
     from ade_insight.diagnostics.electrical import ElectricalThresholds
     from ade_insight.diagnostics.plots import plot_pressure_diagnostics
+    from ade_insight.diagnostics.refrigeration import THRESHOLD_PRESETS
     from ade_insight.diagnostics.system import analyse_system
     from ade_insight.io.power_txt import parse_power_txt_si
     from ade_insight.io.pressure_log import parse_pressure_log
     from ade_insight.io.temp_csv import parse_temp_rh_csv
 
+    if preset not in THRESHOLD_PRESETS:
+        raise typer.BadParameter(f"--preset must be one of {', '.join(THRESHOLD_PRESETS)}")
     if pressure_csv is not None and not refrigerant:
         raise typer.BadParameter("--refrigerant is required with --pressure")
     temps, _ = parse_temp_rh_csv(temp_csv)
@@ -167,7 +182,16 @@ def system(
         pressure=pressure,
         thermo=thermo,
         electrical_thresholds=ElectricalThresholds(nominal_voltage_v=nominal_voltage_v),
+        thresholds=THRESHOLD_PRESETS[preset],
+        pressure_offset_s=pressure_offset_s,
+        auto_sync_pressure=auto_sync,
     )
+    if result.pressure is not None:
+        sync = result.pressure["time_sync"]
+        typer.echo(
+            f"Pressure clock offset: {sync['total_offset_s']:+.0f} s "
+            f"({sync['matched_starts']}/{sync['pressure_starts']} starts matched)"
+        )
     _write_json(out_dir / "summary.json", result.to_dict())
     if result.timeseries is not None:
         result.timeseries.to_csv(out_dir / "timeseries.csv", index=False)
