@@ -250,3 +250,20 @@ def analyse_defrost(
                 )
             )
     return DefrostAnalysis(heater, recovery, ev, summary, findings, warnings)
+
+
+def defrost_heater_mask(
+    power: pd.DataFrame,
+    on_threshold_w: float,
+    th: DefrostThresholds | None = None,
+) -> np.ndarray:
+    """Electric defrost heater samples in a power frame (all False if not separable).
+
+    Uses a plain on-threshold for `active`, as the BS EN energy results do.
+    """
+    if len(power) == 0 or "power_W" not in power:
+        return np.zeros(len(power), bool)
+    p = pd.to_numeric(power["power_W"], errors="coerce").to_numpy()
+    active = np.nan_to_num(p, nan=0.0) >= on_threshold_w
+    heater, _ = detect_heater(power.reset_index(drop=True), active, th or DefrostThresholds())
+    return heater

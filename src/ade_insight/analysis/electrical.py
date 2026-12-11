@@ -10,6 +10,7 @@ import pandas as pd
 
 from ade_insight.core.energy import EnergyResults, compute_energy_results
 from ade_insight.core.plots import plot_power, plot_voltage_current
+from ade_insight.diagnostics.defrost import defrost_heater_mask
 from ade_insight.io.power_txt import parse_power_txt_si
 
 
@@ -147,6 +148,7 @@ def analyse_electrical(
         resample_seconds=resample_seconds,
         compressor_on_threshold_w=compressor_on_threshold_w,
         compressor_off_threshold_w=off_threshold,
+        exclude=defrost_heater_mask(df, compressor_on_threshold_w),
     )
     energy_results_path = results_dir / "electrical_results.json"
     energy_results_path.write_text(json.dumps(asdict(energy), indent=2), encoding="utf-8")

@@ -996,6 +996,11 @@ class MainWindow(QMainWindow):
             )
             lines.append(heading)
             lines.append(f"- kWh/day: {pr.get('kwh_per_day', '')}")
+            if pr.get("excluded_hours"):
+                lines.append(
+                    f"- Defrost heater excluded from ON/OFF and runtime: "
+                    f"{pr['excluded_hours'] * 60:.0f} min (included in kWh)"
+                )
             lines.append(f"- Mean power ON (W): {pr.get('mean_power_on_w', '')}")
             lines.append(f"- Mean power OFF (W): {pr.get('mean_power_off_w', '')}")
             lines.append(f"- Runtime (%): {pr.get('runtime_percent', '')}")

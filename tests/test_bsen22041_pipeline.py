@@ -290,7 +290,7 @@ GOLDEN = {
         "power": "Tec_CC4_L1_energy_ListMeas-20251003150730-002.txt",
         "test_start": "2025-10-07 14:00:00",
         "kwh_per_day": 2.6739478184430028,
-        "runtime_percent": 67.44670991658943,
+        "runtime_percent": 66.1893875586572,  # defrost heater excluded
         "cabinet_class": "freezer",
         "SAEC": 2882.24,
         "AEC": 975.990953731696,
@@ -306,7 +306,7 @@ GOLDEN = {
         "power": "Tec_50_60_CC4_M1_energy_ListMeas-20251203092727-001.txt",
         "test_start": "2025-12-03 15:00:00",
         "kwh_per_day": 1.1525672945100762,
-        "runtime_percent": 17.62798239518184,
+        "runtime_percent": 16.486613433536874,  # defrost heater excluded
         "cabinet_class": "fridge",
         "SAEC": 2009.73,
         "AEC": 420.6870624961778,

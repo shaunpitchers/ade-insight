@@ -33,6 +33,9 @@ class EnergyResults:
     mean_power_factor_on: float
     mean_power_factor_off: float
 
+    # Samples left out of runtime and the ON/OFF means (e.g. defrost heater); still in kWh.
+    excluded_hours: float = 0.0
+
 
 def _infer_dt_seconds_from_time(time: pd.Series) -> float:
     dt = pd.to_datetime(time, errors="coerce").diff().dropna()
@@ -97,7 +100,10 @@ def compute_energy_results(
     resample_seconds: int | None = None,
     compressor_on_threshold_w: float = 50.0,
     compressor_off_threshold_w: float | None = None,
+    exclude: np.ndarray | pd.Series | None = None,
 ) -> EnergyResults:
+    """Energy over all valid samples; runtime and ON/OFF means over valid samples not in
+    `exclude` (boolean mask aligned with rows, e.g. electric defrost heater)."""
     if "time" not in power_aligned.columns or "power_W" not in power_aligned.columns:
         raise ValueError("power_aligned must contain columns: 'time', 'power_W'")
 
@@ -128,12 +134,18 @@ def compute_energy_results(
     )
 
     # Only use rows where power is valid for runtime and ON/OFF power means
-    valid_mask = df["power_W"].notna()
+    energy_mask = df["power_W"].notna()
+    if len(df.loc[energy_mask]) == 0:
+        raise ValueError("No valid power samples in window; cannot compute results.")
+    excluded = (
+        pd.Series(np.asarray(exclude, dtype=bool), index=df.index)
+        if exclude is not None
+        else pd.Series(False, index=df.index)
+    )
+    excluded_hours = float((energy_mask & excluded).sum() * dt_s / 3600.0)
+    valid_mask = energy_mask & ~excluded
     power_valid = df.loc[valid_mask, "power_W"]
     comp_on_valid = comp_on.loc[valid_mask]
-
-    if len(power_valid) == 0:
-        raise ValueError("No valid power samples in window; cannot compute results.")
 
     runtime_frac = float(comp_on_valid.mean())
     runtime_percent = runtime_frac * 100.0
@@ -146,8 +158,9 @@ def compute_energy_results(
     )
 
     # Energy integration on valid power samples
-    energy_kwh = float((power_valid * dt_s).sum() / 3_600_000.0)
-    valid_hours = (len(power_valid) * dt_s) / 3600.0
+    power_all = df.loc[energy_mask, "power_W"]
+    energy_kwh = float((power_all * dt_s).sum() / 3_600_000.0)
+    valid_hours = (len(power_all) * dt_s) / 3600.0
     kwh_per_day = energy_kwh * (24.0 / valid_hours) if valid_hours > 0 else float("nan")
 
     # -------- electrical extras --------
@@ -191,4 +204,5 @@ def compute_energy_results(
         mean_power_factor=mean_pf,
         mean_power_factor_on=mean_pf_on,
         mean_power_factor_off=mean_pf_off,
+        excluded_hours=excluded_hours,
     )

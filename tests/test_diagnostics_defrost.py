@@ -158,3 +158,28 @@ def test_recorded_l1_test_has_six_hourly_electric_defrosts():
     assert s["heater_power_W"] == pytest.approx(146, abs=2)
     assert d.summary["steady_power_factor"] < 0.95  # heater (PF ~1) excluded
     assert "very_short_runs" not in {f.code for f in d.findings}
+
+
+def test_energy_results_exclude_defrost_heater():
+    from ade_insight.core.energy import compute_energy_results
+    from ade_insight.diagnostics.defrost import defrost_heater_mask
+
+    t = pd.date_range("2026-01-01", periods=360, freq="10s")
+    on = np.r_[np.ones(120), np.zeros(60), np.ones(60), np.zeros(120)].astype(bool)
+    heater = np.r_[np.zeros(180), np.ones(60), np.zeros(120)].astype(bool)  # 10 min heater
+    df = pd.DataFrame(
+        {
+            "time": t,
+            "power_W": np.where(heater, 150.0, np.where(on, 120.0, 5.0)),
+            "power_factor": np.where(heater, 0.998, np.where(on, 0.80, 0.4)),
+        }
+    )
+    mask = defrost_heater_mask(df, 50.0)
+    assert mask.sum() == 60
+    base = compute_energy_results(df, window_name="w", resample_seconds=10)
+    r = compute_energy_results(df, window_name="w", resample_seconds=10, exclude=mask)
+    assert r.kwh == pytest.approx(base.kwh)  # heater energy still counted
+    assert r.mean_power_on_w == pytest.approx(120.0)
+    assert r.mean_power_factor_on == pytest.approx(0.80)
+    assert r.runtime_percent == pytest.approx(100 * 120 / 300)
+    assert r.excluded_hours == pytest.approx(10 / 60)

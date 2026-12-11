@@ -35,6 +35,7 @@ from ade_insight.core.products import (
     saec_constants,
 )
 from ade_insight.core.temp_stats import compute_column_stats
+from ade_insight.diagnostics.defrost import defrost_heater_mask
 from ade_insight.io.power_txt import parse_power_txt_si
 from ade_insight.io.temp_csv import parse_temp_rh_csv
 
@@ -266,11 +267,14 @@ def run_bsen22041(
     if p_last is None:
         raise RuntimeError("Missing power window: test_last_24h")
 
+    # Electric defrost heater: left out of runtime and ON/OFF figures (still in kWh).
+    heater = defrost_heater_mask(p_last, compressor_on_threshold_w)
     power_results = compute_energy_results(
         p_last,
         window_name="test_last_24h",
         resample_seconds=resample_seconds,
         compressor_on_threshold_w=compressor_on_threshold_w,
+        exclude=heater,
     )
 
     (results_dir / "power_results.json").write_text(
