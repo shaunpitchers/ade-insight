@@ -29,12 +29,16 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -45,6 +49,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,8 +58,21 @@ from ade_insight.analysis.electrical import analyse_electrical
 from ade_insight.analysis.temperature import analyse_temperature
 from ade_insight.core.probe_calibration import format_calibration_lines
 from ade_insight.core.products import PRODUCTS
-from ade_insight.gui.diagnostics_panel import DiagnosticsPanel
+from ade_insight.gui.diagnostics_panel import SOURCE_FILES, DiagnosticsPanel
 from ade_insight.gui.probe_calibration import ProbeCalibrationBox
+from ade_insight.gui.project import (
+    PROJECT_SUFFIX,
+    add_recent_project,
+    capture,
+    last_dir,
+    read_project,
+    recent_projects,
+    remember_dir,
+    restore,
+    set_widget_value,
+    write_project,
+)
+from ade_insight.gui.summary_cards import SummaryCards
 from ade_insight.gui.worker import JobRunner, RunStatus
 
 # parsing temp only for "load columns" helper
@@ -290,6 +308,7 @@ class MainWindow(QMainWindow):
 
         # Auto-update when file paths change (but only if user hasn't edited it)
         self.temp_path.textChanged.connect(self._maybe_autofill_test_start)
+        self.temp_path.textChanged.connect(lambda _t: self.load_columns_from_temp(quiet=True))
         self.power_path.textChanged.connect(self._maybe_autofill_test_start)
 
         # Product selection (kept minimal to avoid crowding)
@@ -299,10 +318,9 @@ class MainWindow(QMainWindow):
             self.product_combo.addItem(name)
 
         self.product_hint = QLabel(
-            "Class auto-selected from mean food temperature:\n"
-            "freezer if < -5°C, else fridge.\n"
-            "SAEC = M·V + N (M/N depend on class).\n"
-            "EEI = 100·AEC/SAEC."
+            "Class from mean food temp:\n"
+            "freezer if < -5 °C, else fridge.\n"
+            "SAEC = M·V + N; EEI = 100·AEC/SAEC."
         )
         # No word wrap (wrapped labels in a QFormLayout over-reserve height); short explicit
         # lines keep the form narrow enough for the default input-column width.
@@ -341,14 +359,19 @@ class MainWindow(QMainWindow):
         self.temp_stats_window.currentIndexChanged.connect(self._refresh_temp_stats_table)
 
         # Buttons
-        btn_temp = QPushButton("Browse…")
-        btn_power = QPushButton("Browse…")
-        btn_out = QPushButton("Browse…")
+        btn_temp = QPushButton("…")
+        btn_power = QPushButton("…")
+        btn_out = QPushButton("…")
+        for b in (btn_temp, btn_power, btn_out):
+            b.setFixedWidth(36)
+            b.setToolTip("Browse…")
         btn_load_cols = QPushButton("Load columns")
-        btn_run = QPushButton("Run")
+        btn_run = QPushButton("Run analysis")
+        btn_run.setObjectName("primary")
+        btn_run.setShortcut("Ctrl+R")
+        btn_run.setToolTip("Run the selected analysis (Ctrl+R)")
         self.btn_run = btn_run
         btn_open = QPushButton("Open output folder")
-        btn_exit = QPushButton("Exit")
         self.btn_diagnose = QPushButton("Diagnose this test")
         self.btn_diagnose.setToolTip(
             "Open refrigeration diagnostics with this test's power and temperature files, "
@@ -356,9 +379,8 @@ class MainWindow(QMainWindow):
         )
         self.btn_diagnose.clicked.connect(self.diagnose_this_test)
 
-        btn_open.setObjectName("secondary")
-        btn_load_cols.setObjectName("secondary")
-        btn_exit.setObjectName("danger")
+        for b in (btn_open, btn_load_cols, self.btn_diagnose):
+            b.setObjectName("secondary")
 
         btn_temp.clicked.connect(self.pick_temp)
         btn_power.clicked.connect(self.pick_power)
@@ -366,12 +388,11 @@ class MainWindow(QMainWindow):
         btn_load_cols.clicked.connect(self.load_columns_from_temp)
         btn_run.clicked.connect(self.run_pipeline)
         btn_open.clicked.connect(self.open_output_folder)
-        btn_exit.clicked.connect(self.close)
 
-        # Branding header
+        # Header: brand | analysis mode | project actions
         self.logo = QLabel()
-        self.logo.setFixedHeight(88)
-        self.logo.setFixedWidth(320)
+        self.logo.setFixedHeight(52)
+        self.logo.setFixedWidth(64)
         self.logo.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
         self.brand_title = QLabel("ADE Insight")
@@ -381,27 +402,75 @@ class MainWindow(QMainWindow):
 
         brand_text = QVBoxLayout()
         brand_text.setContentsMargins(0, 0, 0, 0)
-        brand_text.setSpacing(2)
+        brand_text.setSpacing(0)
         brand_text.addWidget(self.brand_title, 0, Qt.AlignLeft)
         brand_text.addWidget(self.brand_subtitle, 0, Qt.AlignLeft)
 
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(0, 0, 0, 0)
-        brand_row.setSpacing(6)
-        brand_row.addWidget(self.logo, 0, Qt.AlignLeft)
-        brand_row.addLayout(brand_text, 0)
-        brand_row.addStretch(1)
+        self.project_label = QLabel("Unsaved project")
+        self.project_label.setObjectName("projectLabel")
+        btn_new = QPushButton("New")
+        btn_open_proj = QPushButton("Open…")
+        btn_save_proj = QPushButton("Save…")
+        self.recent_button = QToolButton()
+        self.recent_button.setText("Recent")
+        self.recent_button.setPopupMode(QToolButton.InstantPopup)
+        self.recent_menu = QMenu(self)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.recent_button.setMenu(self.recent_menu)
+        for b in (btn_new, btn_open_proj, btn_save_proj):
+            b.setObjectName("secondary")
+        btn_new.setToolTip("Clear all inputs")
+        btn_open_proj.setToolTip("Open a saved project (.adeproj) (Ctrl+O)")
+        btn_open_proj.setShortcut("Ctrl+O")
+        btn_save_proj.setToolTip("Save every input of this test to a project file (Ctrl+S)")
+        btn_save_proj.setShortcut("Ctrl+S")
+        btn_new.clicked.connect(self.new_project)
+        btn_open_proj.clicked.connect(lambda: self.open_project())
+        btn_save_proj.clicked.connect(lambda: self.save_project())
 
-        brand_box = QWidget()
-        brand_box.setLayout(brand_row)
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 0, 4, 0)
+        header.setSpacing(10)
+        header.addWidget(self.logo)
+        header.addLayout(brand_text)
+        header.addStretch(1)
+        mode_label = QLabel("Analysis:")
+        mode_label.setObjectName("headerLabel")
+        header.addWidget(mode_label)
+        self.analysis_mode.setMinimumWidth(210)
+        header.addWidget(self.analysis_mode)
+        header.addSpacing(16)
+        project_box = QVBoxLayout()
+        project_box.setSpacing(2)
+        project_buttons = QHBoxLayout()
+        project_buttons.setSpacing(4)
+        for w in (btn_new, btn_open_proj, btn_save_proj, self.recent_button):
+            project_buttons.addWidget(w)
+        project_box.addLayout(project_buttons)
+        project_box.addWidget(self.project_label, 0, Qt.AlignRight)
+        header.addLayout(project_box)
+        brand_box = QFrame()
+        brand_box.setObjectName("header")
+        brand_box.setLayout(header)
 
         self._try_load_logo()
 
         # Tabs
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
 
         self.summary_text = QTextEdit()
         self.summary_text.setReadOnly(True)
+        self.summary_cards = SummaryCards()
+        summary_page = QWidget()
+        summary_layout = QVBoxLayout(summary_page)
+        summary_layout.setContentsMargins(8, 8, 8, 8)
+        summary_layout.addWidget(self.summary_cards)
+        full_title = QLabel("Full summary")
+        full_title.setObjectName("sectionTitle")
+        summary_layout.addWidget(full_title)
+        summary_layout.addWidget(self.summary_text, 1)
+        self.summary_page = summary_page
 
         # QC table
         self.qc_table = QTableWidget(0, 6)
@@ -430,18 +499,13 @@ class MainWindow(QMainWindow):
         self.log = QTextEdit()
         self.log.setReadOnly(True)
 
-        # -----------------------
-        # Energy label tab (fixed order)
-        # -----------------------
+        # Energy label tab
         energy_page = QWidget()
         energy_layout = QVBoxLayout(energy_page)
-
         self.energy_header = QLabel("")
         self.energy_header.setWordWrap(True)
         self.energy_header.setStyleSheet("color:#333; font-weight:600;")
         energy_layout.addWidget(self.energy_header)
-
-        # Energy label table
         self.energy_table = QTableWidget(1, 7)
         self.energy_table.setHorizontalHeaderLabels(
             ["AEC (kWh/yr)", "Volume (L)", "M", "N", "SAEC", "EEI (%)", "Label"]
@@ -450,6 +514,7 @@ class MainWindow(QMainWindow):
         self.energy_table.setAlternatingRowColors(True)
         self.energy_table.verticalHeader().setVisible(False)
         energy_layout.addWidget(self.energy_table)
+        energy_layout.addStretch(1)
 
         # Plot tabs
         self.plots_tabs = QTabWidget()
@@ -460,14 +525,14 @@ class MainWindow(QMainWindow):
         self.plots_tabs.addTab(self.plots_food, "Food temperature")
         self.plots_tabs.addTab(self.plots_ambient, "Ambient")
 
-        self.tabs.addTab(self.summary_text, "Summary")
-        self.tabs.addTab(self.qc_table, "QC")
-        self.tabs.addTab(temp_stats_page, "Temp stats")
+        self.tabs.addTab(summary_page, "Summary")
         self.tabs.addTab(self.plots_tabs, "Plots")
+        self.tabs.addTab(energy_page, "Energy label")
+        self.tabs.addTab(temp_stats_page, "Temp stats")
+        self.tabs.addTab(self.qc_table, "QC")
         self.tabs.addTab(self.log, "Logs")
-        self.tabs.addTab(energy_page, "Energy Label")
 
-        # Refrigeration diagnostics: own input form (left stack) and results tab
+        # Refrigeration diagnostics: own input form and results tab
         self.diag_plots = PlotBrowser()
         self.diagnostics = DiagnosticsPanel(
             log=self.log_line,
@@ -477,107 +542,159 @@ class MainWindow(QMainWindow):
         self.probe_cal = ProbeCalibrationBox(self._probe_columns)
         self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
 
-        # Layout
-        root = QWidget()
-        self.setCentralWidget(root)
-        self.jobs = JobRunner(self)
-        self.run_status = RunStatus()
-        self.statusBar().addWidget(self.run_status, 1)
-        self.jobs.started.connect(self._on_job_started)
-        self.jobs.progress.connect(self.run_status.update_progress)
-        self.jobs.progress.connect(lambda _f, stage: self.log_line(f"- {stage}"))
-        self.jobs.failed.connect(self._on_job_failed)
-        root_layout = QVBoxLayout(root)
-        root_layout.addWidget(brand_box)  # header spans the full width
+        # ---- Step pages (left) ----
+        file_box = QGroupBox("Test files")
+        file_form = QFormLayout(file_box)
+        temp_row = QHBoxLayout()
+        temp_row.addWidget(self.temp_path, 1)
+        temp_row.addWidget(btn_temp)
+        file_form.addRow("Temp/RH CSV:", temp_row)
+        power_row = QHBoxLayout()
+        power_row.addWidget(self.power_path, 1)
+        power_row.addWidget(btn_power)
+        file_form.addRow("Power TXT:", power_row)
+        out_row = QHBoxLayout()
+        out_row.addWidget(self.out_dir, 1)
+        out_row.addWidget(btn_out)
+        file_form.addRow("Output folder:", out_row)
+        self.temp_path.setPlaceholderText("drop or browse: temperature/RH CSV")
+        self.power_path.setPlaceholderText("drop or browse: power analyser TXT")
 
-        # Inputs | results in a draggable splitter. Inputs scroll so the form never forces
-        # the window taller than the screen; the action buttons stay pinned below.
-        self.main_splitter = QSplitter(Qt.Horizontal)
-        self.main_splitter.setChildrenCollapsible(False)
-        root_layout.addWidget(self.main_splitter, 1)
-        left_container = QWidget()
-        left_panel = QVBoxLayout(left_container)
-        left_panel.setContentsMargins(0, 0, 0, 0)
-        self.main_splitter.addWidget(left_container)
-        left_widget = QWidget()
-        left = QVBoxLayout(left_widget)
-        left.setContentsMargins(0, 0, 4, 0)
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        left_scroll.setWidget(left_widget)
+        test_box = QGroupBox("Test")
+        test_form = QFormLayout(test_box)
+        test_form.addRow("Test start (local):", self.test_start)
+        test_form.addRow("Timezone:", self.tz)
+        test_form.addRow("Product:", self.product_combo)
+        test_form.addRow("", self.product_hint)
+
+        test_page = QWidget()
+        test_layout = QVBoxLayout(test_page)
+        test_layout.setContentsMargins(0, 0, 4, 0)
+        test_layout.addWidget(file_box)
+        test_layout.addWidget(test_box)
+        test_layout.addStretch(1)
 
         diag_scroll = QScrollArea()
         diag_scroll.setWidgetResizable(True)
         diag_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         diag_scroll.setWidget(self.diagnostics.inputs)
-
-        # Analysis mode sits above the stack so it stays visible when the form swaps.
-        mode_row = QFormLayout()
-        mode_row.addRow("Analysis mode:", self.analysis_mode)
-        left_panel.addLayout(mode_row)
-        self.left_stack = QStackedWidget()
-        self.left_stack.addWidget(left_scroll)
+        self.left_stack = QStackedWidget()  # Test step: standard form | diagnostics form
+        self.left_stack.addWidget(self._scroll(test_page))
         self.left_stack.addWidget(diag_scroll)
-        left_panel.addWidget(self.left_stack, 1)
-        left_panel.addWidget(self.probe_cal)  # shared by every mode that reads temperatures
 
-        file_box = QGroupBox("Inputs")
-        file_form = QFormLayout(file_box)
-
-        temp_row = QHBoxLayout()
-        temp_row.addWidget(self.temp_path, 1)
-        temp_row.addWidget(btn_temp)
-        file_form.addRow("Temp/RH CSV:", temp_row)
-
-        power_row = QHBoxLayout()
-        power_row.addWidget(self.power_path, 1)
-        power_row.addWidget(btn_power)
-        file_form.addRow("Power TXT:", power_row)
-
-        out_row = QHBoxLayout()
-        out_row.addWidget(self.out_dir, 1)
-        out_row.addWidget(btn_out)
-        file_form.addRow("Output dir:", out_row)
-
-        file_form.addRow("Test start (local):", self.test_start)
-        file_form.addRow("Timezone:", self.tz)
-        file_form.addRow("Product:", self.product_combo)
-        file_form.addRow("", self.product_hint)
-        left.addWidget(file_box)
+        cal_page = QWidget()
+        cal_layout = QVBoxLayout(cal_page)
+        cal_layout.setContentsMargins(0, 0, 4, 0)
+        cal_layout.addWidget(self.probe_cal)
+        cal_hint = QLabel(
+            "Choose the annual calibration workbook and the chamber the test ran in, then "
+            "assign probe IDs to the temperature columns. Logged data is already corrected by "
+            "the logger; the calibration adds per-probe limits and warnings. Manual offsets "
+            "(±0.5 K max) change the data."
+        )
+        cal_hint.setWordWrap(True)
+        cal_hint.setObjectName("hint")
+        cal_layout.addWidget(cal_hint)
+        cal_layout.addStretch(1)
 
         settings_box = QGroupBox("Settings")
         settings_form = QFormLayout(settings_box)
-        settings_form.addRow("Resample seconds:", self.resample_seconds)
-        settings_form.addRow("Compressor ON threshold (W):", self.compressor_threshold)
         settings_form.addRow("Max missing % (gate):", self.coverage_max_missing_percent)
         settings_form.addRow("Probe distance (m):", self.probe_distance_m)
-        left.addWidget(settings_box)
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setText("Advanced settings")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.advanced_toggle.setArrowType(Qt.RightArrow)
+        self.advanced_box = QGroupBox("Advanced")
+        adv_form = QFormLayout(self.advanced_box)
+        adv_form.addRow("Resample seconds:", self.resample_seconds)
+        adv_form.addRow("Compressor ON threshold (W):", self.compressor_threshold)
+        adv_form.addRow(QLabel("Ambient columns (auto-detected; override if needed):"))
+        adv_form.addRow("Ta (room):", self.combo_ta)
+        adv_form.addRow("Ground:", self.combo_ground)
+        adv_form.addRow("Ceiling:", self.combo_ceiling)
+        adv_form.addRow("RH:", self.combo_rh)
+        adv_form.addRow("", btn_load_cols)
+        self.advanced_box.setVisible(False)
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
 
-        col_box = QGroupBox("Ambient column selection (auto-detect + override)")
-        col_form = QFormLayout(col_box)
-        col_form.addRow("Ta (room):", self.combo_ta)
-        col_form.addRow("Ground:", self.combo_ground)
-        col_form.addRow("Ceiling:", self.combo_ceiling)
-        col_form.addRow("RH:", self.combo_rh)
+        settings_page = QWidget()
+        settings_layout = QVBoxLayout(settings_page)
+        settings_layout.setContentsMargins(0, 0, 4, 0)
+        settings_layout.addWidget(settings_box)
+        settings_layout.addWidget(self.advanced_toggle)
+        settings_layout.addWidget(self.advanced_box)
+        settings_layout.addStretch(1)
 
-        col_btn_row = QHBoxLayout()
-        col_btn_row.addWidget(btn_load_cols)
-        col_form.addRow(col_btn_row)
-        left.addWidget(col_box)
-        left.addStretch(1)
+        self.step_pages = QStackedWidget()
+        self.step_pages.addWidget(self.left_stack)
+        self.step_pages.addWidget(self._scroll(cal_page))
+        self.step_pages.addWidget(self._scroll(settings_page))
 
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(btn_run)
-        btn_row.addWidget(self.btn_diagnose)
-        btn_row.addWidget(btn_open)
-        btn_row.addWidget(btn_exit)
-        left_panel.addLayout(btn_row)
+        self.steps = QListWidget()
+        self.steps.setObjectName("steps")
+        self.steps.setFixedWidth(150)
+        for _ in range(3):
+            QListWidgetItem(self.steps)
+        self.steps.currentRowChanged.connect(self.step_pages.setCurrentIndex)
+        self.steps.setCurrentRow(0)
 
+        # ---- Run bar (bottom, full width) ----
+        self.jobs = JobRunner(self)
+        self.run_status = RunStatus()
+        self.jobs.started.connect(self._on_job_started)
+        self.jobs.progress.connect(self.run_status.update_progress)
+        self.jobs.progress.connect(lambda _f, stage: self.log_line(f"- {stage}"))
+        self.jobs.failed.connect(self._on_job_failed)
+        run_bar = QFrame()
+        run_bar.setObjectName("runBar")
+        run_layout = QHBoxLayout(run_bar)
+        run_layout.setContentsMargins(10, 6, 10, 6)
+        run_layout.addWidget(btn_run)
+        run_layout.addWidget(self.btn_diagnose)
+        run_layout.addSpacing(12)
+        run_layout.addWidget(self.run_status, 1)
+        run_layout.addWidget(btn_open)
+
+        # ---- Assemble ----
+        root = QWidget()
+        self.setCentralWidget(root)
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(8, 6, 8, 6)
+        root_layout.addWidget(brand_box)
+
+        left_container = QWidget()
+        left_panel = QHBoxLayout(left_container)
+        left_panel.setContentsMargins(0, 0, 0, 0)
+        left_panel.setSpacing(8)
+        left_panel.addWidget(self.steps)
+        left_panel.addWidget(self.step_pages, 1)
+
+        self.main_splitter = QSplitter(Qt.Horizontal)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.addWidget(left_container)
         self.main_splitter.addWidget(self.tabs)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([440, 840])
+        self.main_splitter.setSizes([560, 720])
+        root_layout.addWidget(self.main_splitter, 1)
+        root_layout.addWidget(run_bar)
+
+        # Step ticks follow the inputs; files can be dropped anywhere on the window.
+        for edit in (
+            self.temp_path,
+            self.power_path,
+            self.test_start,
+            self.probe_cal.workbook,
+            self.diagnostics.inputs.power_file,
+            self.diagnostics.inputs.temp_file,
+        ):
+            edit.textChanged.connect(self._update_steps)
+        self.probe_cal.chamber.currentTextChanged.connect(self._update_steps)
+        self.probe_cal.changed.connect(self._update_steps)
+        self.setAcceptDrops(True)
+        self._project_path: Path | None = None
         self._on_analysis_mode_changed()
 
     def _on_analysis_mode_changed(self) -> None:
@@ -589,7 +706,10 @@ class MainWindow(QMainWindow):
 
         self.left_stack.setCurrentIndex(1 if is_diag else 0)
         self.btn_diagnose.setVisible(is_bsen)
-        self.probe_cal.setVisible(not is_electrical)
+        self._set_step_enabled(1, not is_electrical)
+        self._set_step_enabled(2, not is_diag)
+        self.steps.setCurrentRow(0)
+        self._update_steps()
         diag_index = self.tabs.indexOf(self.diagnostics.results)
         log_index = self.tabs.indexOf(self.log)
         for i in range(self.tabs.count()):
@@ -597,7 +717,7 @@ class MainWindow(QMainWindow):
         if is_diag:
             self.tabs.setCurrentIndex(diag_index)
         elif self.tabs.currentIndex() == diag_index:
-            self.tabs.setCurrentWidget(self.summary_text)
+            self.tabs.setCurrentWidget(self.summary_page)
 
         self.temp_path.setEnabled(is_bsen or is_temp)
         self.power_path.setEnabled(is_bsen or is_electrical)
@@ -626,6 +746,232 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowTitle("ADE Insight — Electrical analysis")
             self.brand_subtitle.setText("Standalone electrical and compressor cycling analysis")
+
+    # ---------------------------
+    # Layout helpers
+    # ---------------------------
+    @staticmethod
+    def _scroll(page: QWidget) -> QScrollArea:
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setWidget(page)
+        return area
+
+    def _toggle_advanced(self, on: bool) -> None:
+        self.advanced_box.setVisible(on)
+        self.advanced_toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+
+    def _set_step_enabled(self, row: int, enabled: bool) -> None:
+        item = self.steps.item(row)
+        flags = item.flags()
+        item.setFlags(flags | Qt.ItemIsEnabled if enabled else flags & ~Qt.ItemIsEnabled)
+
+    def _set_summary_badge(self, warnings: int) -> None:
+        i = self.tabs.indexOf(self.summary_page)
+        self.tabs.setTabText(i, f"Summary  ⚠ {warnings}" if warnings else "Summary")
+
+    def _update_steps(self, *_: object) -> None:
+        """Step list: ✓ when the step's required inputs are filled in."""
+        mode = self.analysis_mode.currentData() or "bsen22041"
+
+        def ok(path: str) -> bool:
+            return bool(path.strip()) and Path(path.strip()).is_file()
+
+        if mode == "diagnostics":
+            d = self.diagnostics.inputs
+            test_done = d.mode() != SOURCE_FILES or (
+                ok(d.power_file.text()) and ok(d.temp_file.text())
+            )
+        else:
+            need_temp = mode in {"bsen22041", "temperature"}
+            need_power = mode in {"bsen22041", "electrical"}
+            test_done = (not need_temp or ok(self.temp_path.text())) and (
+                not need_power or ok(self.power_path.text())
+            )
+            if mode == "bsen22041":
+                test_done = test_done and bool(self.test_start.text().strip())
+        cal = self.probe_cal
+        cal_set = bool(cal.workbook.text().strip() and cal.chamber.currentText())
+        cal_note = (
+            f"Chamber {cal.chamber.currentText()}"
+            if cal_set
+            else ("offsets" if cal.manual else "optional")
+        )
+        labels = [
+            ("1  Test", "✓" if test_done else "required"),
+            ("2  Calibration", cal_note),
+            ("3  Settings", "defaults"),
+        ]
+        for row, (title, note) in enumerate(labels):
+            self.steps.item(row).setText(f"{title}\n     {note}")
+
+    # ---------------------------
+    # Projects
+    # ---------------------------
+    def _project_widgets(self) -> dict[str, QWidget]:
+        return {
+            "analysis_mode": self.analysis_mode,
+            "temp_file": self.temp_path,
+            "power_file": self.power_path,
+            "out_dir": self.out_dir,
+            "test_start": self.test_start,
+            "tz": self.tz,
+            "product": self.product_combo,
+            "resample_seconds": self.resample_seconds,
+            "compressor_on_threshold_w": self.compressor_threshold,
+            "coverage_max_missing_percent": self.coverage_max_missing_percent,
+            "probe_distance_m": self.probe_distance_m,
+            "ta_col": self.combo_ta,
+            "ground_col": self.combo_ground,
+            "ceiling_col": self.combo_ceiling,
+            "rh_col": self.combo_rh,
+        }
+
+    def project_state(self) -> dict[str, Any]:
+        return {
+            "inputs": capture(self._project_widgets()),
+            "calibration": self.probe_cal.state(),
+            "diagnostics": self.diagnostics.inputs.state(),
+        }
+
+    def apply_project_state(self, data: dict[str, Any]) -> list[str]:
+        """Load a project's values into the window; returns notes on anything not applied."""
+        inputs = dict(data.get("inputs") or {})
+        notes = []
+        mode = inputs.pop("analysis_mode", None)
+        if mode is not None and not set_widget_value(self.analysis_mode, mode):
+            notes.append(f"unknown analysis mode '{mode}'")
+        temp = inputs.get("temp_file")
+        if temp and Path(temp).is_file():
+            self._test_start_user_set = True  # keep the saved test start
+            self.temp_path.setText(temp)
+            self.load_columns_from_temp(quiet=True)
+        skipped = restore(self._project_widgets(), inputs)
+        notes += [f"input '{k}'" for k in skipped]
+        notes += self.probe_cal.set_state(data.get("calibration") or {})
+        notes += self.diagnostics.inputs.set_state(data.get("diagnostics") or {})
+        for key, value in inputs.items():
+            if key.endswith("_file") and value and not Path(value).is_file():
+                notes.append(f"file not found: {value}")
+        self._update_steps()
+        return notes
+
+    def new_project(self) -> None:
+        if (
+            QMessageBox.question(self, "New project", "Clear all inputs for a new test?")
+            != QMessageBox.Yes
+        ):
+            return
+        for edit in (self.temp_path, self.power_path, self.test_start):
+            edit.clear()
+        self._test_start_user_set = False
+        self.probe_cal.set_state({})
+        self.diagnostics.inputs.set_state({"reset": True})
+        self._project_path = None
+        self.project_label.setText("Unsaved project")
+        self._update_steps()
+
+    def save_project(self, path: str | Path | None = None) -> Path | None:
+        if path is None:
+            start = str(self._project_path or Path(last_dir() or ".") / f"test{PROJECT_SUFFIX}")
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Save project", start, f"ADE Insight project (*{PROJECT_SUFFIX})"
+            )
+            if not chosen:
+                return None
+            path = chosen
+        saved = write_project(path, self.project_state())
+        self._set_project(saved)
+        self.run_status.label.setText(f"Project saved: {saved.name}")
+        return saved
+
+    def open_project(self, path: str | Path | None = None) -> bool:
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Open project", last_dir(), f"ADE Insight project (*{PROJECT_SUFFIX})"
+            )
+            if not chosen:
+                return False
+            path = chosen
+        try:
+            data = read_project(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, "Open project", str(e))
+            return False
+        notes = self.apply_project_state(data)
+        self._set_project(Path(path))
+        if notes:
+            QMessageBox.warning(self, "Open project", "Opened, but check:\n- " + "\n- ".join(notes))
+        return True
+
+    def _set_project(self, path: Path) -> None:
+        self._project_path = path
+        self.project_label.setText(f"Project: {path.name}")
+        add_recent_project(path)
+        remember_dir(path)
+
+    def _fill_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        items = recent_projects()
+        if not items:
+            self.recent_menu.addAction("No recent projects").setEnabled(False)
+        for p in items:
+            self.recent_menu.addAction(Path(p).name, lambda p=p: self.open_project(p)).setToolTip(p)
+
+    def _save_run_snapshot(self, run_dir: Path) -> None:
+        """Every run folder gets the exact inputs that produced it (reopen to repeat)."""
+        try:
+            write_project(Path(run_dir) / f"inputs{PROJECT_SUFFIX}", self.project_state())
+        except OSError as e:
+            self.log_line(f"Could not save the run's project snapshot: {e}")
+
+    # ---------------------------
+    # Drag and drop
+    # ---------------------------
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        placed = [
+            msg
+            for url in event.mimeData().urls()
+            if url.isLocalFile() and (msg := self.place_file(Path(url.toLocalFile())))
+        ]
+        if placed:
+            self.run_status.label.setText("Added: " + "; ".join(placed))
+            remember_dir(Path(event.mimeData().urls()[0].toLocalFile()))
+        event.acceptProposedAction()
+
+    def place_file(self, path: Path) -> str | None:
+        """Put a dropped file in the right input for the current mode. Returns what was set."""
+        suffix = path.suffix.lower()
+        if suffix == PROJECT_SUFFIX:
+            return f"project {path.name}" if self.open_project(path) else None
+        if suffix in {".xlsx", ".xlsm"}:
+            self.probe_cal.workbook.setText(str(path))
+            self.probe_cal._load_chambers()
+            return f"calibration workbook {path.name}"
+        is_diag = (self.analysis_mode.currentData() or "") == "diagnostics"
+        d = self.diagnostics.inputs
+        if suffix == ".txt":
+            (d.power_file if is_diag else self.power_path).setText(str(path))
+            return f"power log {path.name}"
+        if suffix == ".csv":
+            try:
+                head = path.open(encoding="utf-8-sig", errors="replace").readline().lower()
+            except OSError:
+                return None
+            if "pressure" in head:
+                if not is_diag:
+                    self.analysis_mode.setCurrentIndex(self.analysis_mode.findData("diagnostics"))
+                d.pressure_file.setText(str(path))
+                return f"pressure log {path.name}"
+            (d.temp_file if is_diag else self.temp_path).setText(str(path))
+            return f"temperature log {path.name}"
+        return None
 
     def _probe_columns(self) -> list[str]:
         """Column names of the current temperature file, for the manual-offset probe list."""
@@ -814,57 +1160,49 @@ class MainWindow(QMainWindow):
                 combo.setCurrentIndex(idx)
         combo.blockSignals(False)
 
-    def load_columns_from_temp(self) -> None:
+    def load_columns_from_temp(self, *_: object, quiet: bool = False) -> None:
+        """Fill the ambient column overrides from the temperature file's header row."""
         temp = self.temp_path.text().strip()
-        tz = self.tz.text().strip() or "Europe/London"
-        if not temp or not Path(temp).exists():
-            QMessageBox.critical(self, "Missing input", "Select a valid Temp/RH CSV first.")
+        if not temp or not Path(temp).is_file():
+            if not quiet:
+                QMessageBox.critical(self, "Missing input", "Select a valid Temp/RH CSV first.")
+            return
+        try:
+            cols = [
+                str(c)
+                for c in pd.read_csv(temp, nrows=0, encoding="utf-8-sig").columns
+                if str(c).strip().lower() not in {"time", "date"}
+                and not str(c).startswith("Unnamed")
+            ]
+        except (OSError, ValueError) as e:
+            if not quiet:
+                QMessageBox.critical(self, "Error", f"Failed to load columns:\n{e}")
+            self.log_line(f"ERROR loading columns: {e}")
             return
 
-        self.log_line("Loading columns from temp CSV (quick parse)…")
-        try:
-            temp_df, rep = parse_temp_rh_csv(
-                Path(temp),
-                tz=tz,
-                numeric_time_is_utc=True,
-                time_base="excel_days",
-            )
-            cols = [c for c in temp_df.columns if c != "time"]
+        def find_pref(keys: list[str]) -> str | None:
+            for c in cols:
+                name = c.strip().lower()
+                if any(k in name for k in keys):
+                    return c
+            return None
 
-            def find_pref(keys: list[str]) -> str | None:
-                for c in cols:
-                    name = str(c).strip().lower()
-                    if any(k in name for k in keys):
-                        return c
-                return None
-
-            pref_ta = find_pref(["ta"]) or (
-                "ROOM TEMP 1"
-                if "ROOM TEMP 1" in cols
-                else find_pref(["room temp", "ambient temp", "air temp"])
-            )
-            pref_g = "Ground" if "Ground" in cols else find_pref(["ground"])
-            pref_c = "Ceiling" if "Ceiling" in cols else find_pref(["ceiling"])
-            pref_rh = (
-                "ROOM HUMIDITY 1"
-                if "ROOM HUMIDITY 1" in cols
-                else find_pref(["humidity", " rh", "rh"])
-            )
-
-            self._combo_set(self.combo_ta, cols, pref_ta)
-            self._combo_set(self.combo_ground, cols, pref_g)
-            self._combo_set(self.combo_ceiling, cols, pref_c)
-            self._combo_set(self.combo_rh, cols, pref_rh)
-
-            if rep.warnings:
-                self.log_line("Temp parse warnings:")
-                for w in rep.warnings:
-                    self.log_line(f"- {w}")
-
-            QMessageBox.information(self, "Columns loaded", "Column dropdowns populated.")
-        except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
-            QMessageBox.critical(self, "Error", f"Failed to load columns:\n{e}")
-            self.log_line(f"ERROR loading columns: {e}")
+        pref_ta = find_pref(["ta"]) or (
+            "ROOM TEMP 1"
+            if "ROOM TEMP 1" in cols
+            else find_pref(["room temp", "ambient temp", "air temp"])
+        )
+        pref_g = "Ground" if "Ground" in cols else find_pref(["ground"])
+        pref_c = "Ceiling" if "Ceiling" in cols else find_pref(["ceiling"])
+        pref_rh = (
+            "ROOM HUMIDITY 1" if "ROOM HUMIDITY 1" in cols else find_pref(["humidity", " rh", "rh"])
+        )
+        self._combo_set(self.combo_ta, cols, pref_ta)
+        self._combo_set(self.combo_ground, cols, pref_g)
+        self._combo_set(self.combo_ceiling, cols, pref_c)
+        self._combo_set(self.combo_rh, cols, pref_rh)
+        if not quiet:
+            self.run_status.label.setText(f"Ambient columns loaded ({len(cols)} columns).")
 
     def _open_plot_viewer(self, title: str, path: Path) -> None:
         try:
@@ -1271,7 +1609,10 @@ class MainWindow(QMainWindow):
 
         # Reset UI
         self.log.clear()
-        self.summary_text.setPlainText("Running ADE Insight…")
+        self.summary_text.clear()
+        self.summary_cards.clear()
+        self.summary_cards.empty.setText("Running… progress is shown in the bar below.")
+        self._set_summary_badge(0)
         self.qc_table.setRowCount(0)
         self.temp_stats_table.setRowCount(0)
         self._last_summary = None
@@ -1280,8 +1621,7 @@ class MainWindow(QMainWindow):
         self.plots_food.clear()
         self.plots_ambient.clear()
 
-        # Focus logs
-        self.tabs.setCurrentWidget(self.log)
+        self.tabs.setCurrentWidget(self.summary_page)
 
         overrides = {
             "ta_col": self.combo_ta.currentData() or None,
@@ -1366,13 +1706,16 @@ class MainWindow(QMainWindow):
         if tb:
             self.log_line(tb.rstrip())
         self.summary_text.setPlainText(f"Run failed:\n{message}")
+        self.summary_cards.empty.setText("Run failed — see Logs for details.")
         self.tabs.setCurrentWidget(self.log)
         QMessageBox.critical(self, "Run failed", message)
 
     def _on_diagnostics_done(self, out: Any) -> None:
         run_dir = self.diagnostics.show_result(out)
         self._last_run_dir = run_dir
-        self._job_ended(f"Diagnostics finished: {run_dir}")
+        self._save_run_snapshot(run_dir)
+        self._job_ended(f"Diagnostics finished — saved to {Path(run_dir).parent.name}")
+        self.run_status.label.setToolTip(str(run_dir))
 
     def _on_run_done(self, result: Any) -> None:
         try:
@@ -1398,6 +1741,7 @@ class MainWindow(QMainWindow):
             # Summary
             if self._last_summary and isinstance(self._last_summary, dict):
                 self.summary_text.setPlainText(self._format_summary_text(self._last_summary))
+                self._set_summary_badge(self.summary_cards.show_summary(self._last_summary))
                 self._refresh_energy_label_table()
             else:
                 self.summary_text.setPlainText(
@@ -1428,11 +1772,13 @@ class MainWindow(QMainWindow):
             # Temp stats (only if temp_summary exists in summary.json)
             self._refresh_temp_stats_table()
 
-            self.tabs.setCurrentWidget(self.summary_text)
+            self.tabs.setCurrentWidget(self.summary_page)
         except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
             self._on_job_failed(f"Could not display results: {e}", "")
             return
-        self._job_ended(f"Finished: {run_dir}")
+        self._save_run_snapshot(run_dir)
+        self._job_ended(f"Finished — saved to {Path(run_dir).name}")
+        self.run_status.label.setToolTip(str(run_dir))
 
 
 def main() -> None:

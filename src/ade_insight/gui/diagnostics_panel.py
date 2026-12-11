@@ -251,6 +251,44 @@ class DiagnosticsInputs(QWidget):
     def mode(self) -> str:
         return self.source.currentData()
 
+    def _state_widgets(self) -> dict[str, QWidget]:
+        named = {
+            "source": self.source,
+            "refrigerant": self.refrigerant,
+            "preset": self.preset,
+            "refprop_root": self.refprop_root,
+            "schematic_svg": self.schematic_svg,
+            "power_file": self.power_file,
+            "temp_file": self.temp_file,
+            "pressure_file": self.pressure_file,
+            "pressure_offset_s": self.pressure_offset,
+            "auto_sync": self.auto_sync,
+            "window_start": self.window_start,
+            "window_end": self.window_end,
+            "nominal_voltage": self.nominal_voltage,
+            "tz": self.tz,
+        }
+        return {**named, **{f"field.{k}": w for k, w in self.fields.items()}}
+
+    def state(self) -> dict:
+        from ade_insight.gui.project import capture
+
+        return capture(self._state_widgets())
+
+    def set_state(self, state: dict) -> list[str]:
+        """Restore from a project ({'reset': True} clears the file inputs)."""
+        from ade_insight.gui.project import restore
+
+        if state.get("reset"):
+            for w in (self.power_file, self.temp_file, self.pressure_file):
+                w.clear()
+            self.pressure_offset.setText("0")
+            for w in (self.window_start, self.window_end):
+                w.clear()
+            return []
+        skipped = restore(self._state_widgets(), state)
+        return [f"diagnostics input '{k}'" for k in skipped]
+
     def _on_source_changed(self) -> None:
         files = self.mode() == SOURCE_FILES
         self.files_box.setVisible(files)

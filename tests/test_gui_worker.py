@@ -72,3 +72,6 @@ def test_main_window_runs_temperature_analysis_in_background(qapp, tmp_path, mon
     assert "Temperature analysis" in w.summary_text.toPlainText()
     assert w.run_status.label.text().startswith("Finished")
     assert w.run_status.bar.isHidden()
+    snapshot = w._last_run_dir / "inputs.adeproj"
+    assert snapshot.is_file()  # the exact inputs behind this run
+    assert '"temp_file"' in snapshot.read_text(encoding="utf-8")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -261,6 +261,8 @@ class ProbeCalibrationBox(QGroupBox):
     """Annual chamber calibration + probe IDs, manual offsets and an optional correction CSV,
     shared by every analysis mode that reads temperatures."""
 
+    changed = Signal()
+
     def __init__(self, probe_columns: Callable[[], list[str]]) -> None:
         super().__init__("Probe calibration")
         self._probe_columns = probe_columns
@@ -316,6 +318,53 @@ class ProbeCalibrationBox(QGroupBox):
             )
         n = len(self.probe_map)
         self.map_button.setText(f"Probe IDs… ({n} assigned)" if n else "Probe IDs…")
+        self.changed.emit()
+
+    def state(self) -> dict:
+        return {
+            "workbook": self.workbook.text().strip(),
+            "chamber": self.chamber.currentText(),
+            "probe_map": dict(self.probe_map),
+            "manual_offsets": [
+                {
+                    "probe": c.probe,
+                    "offset_k": c.points[0][1],
+                    "tolerance_k": c.tolerance_k,
+                    "note": c.note or "",
+                }
+                for c in self.manual
+            ],
+            "correction_csv": self.file.text().strip(),
+        }
+
+    def set_state(self, state: dict) -> list[str]:
+        """Restore from a project; returns notes on anything that could not be applied."""
+        notes: list[str] = []
+        self.workbook.setText(state.get("workbook", ""))
+        self._load_chambers()
+        chamber = str(state.get("chamber") or "")
+        if chamber:
+            if self.chamber.findText(chamber) >= 0:
+                self.chamber.setCurrentText(chamber)
+            else:
+                notes.append(f"chamber {chamber} not found in the calibration workbook")
+        self.probe_map = {str(k): str(v) for k, v in (state.get("probe_map") or {}).items()}
+        self.manual = []
+        for m in state.get("manual_offsets") or []:
+            try:
+                self.manual.append(
+                    manual_offset(
+                        m["probe"],
+                        float(m["offset_k"]),
+                        tolerance_k=float(m.get("tolerance_k") or DEFAULT_TOLERANCE_K),
+                        note=m.get("note", ""),
+                    )
+                )
+            except (KeyError, TypeError, ValueError) as e:
+                notes.append(f"manual offset not applied: {e}")
+        self.file.setText(state.get("correction_csv", ""))
+        self._refresh()
+        return notes
 
     def _pick(self) -> None:
         f, _ = QFileDialog.getOpenFileName(
@@ -331,6 +380,7 @@ class ProbeCalibrationBox(QGroupBox):
         if f:
             self.workbook.setText(f)
             self._load_chambers()
+            self._refresh()
 
     def _load_chambers(self) -> None:
         current = self.chamber.currentText()
