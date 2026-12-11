@@ -53,6 +53,7 @@ ignore = ["FLY002"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+markers = ["slow: end-to-end runs on recorded test data (deselect with -m 'not slow')"]
 
 [tool.setuptools.package-data]
 ade_insight = ["gui/style.qss", "gui/assets/*.png"]
