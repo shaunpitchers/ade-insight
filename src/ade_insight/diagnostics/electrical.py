@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from ade_insight.core.energy import _compressor_state_hysteresis
+from ade_insight.diagnostics.refrigeration import DiagnosticFinding
+
+
+@dataclass(frozen=True)
+class ElectricalThresholds:
+    compressor_on_threshold_w: float = 50.0
+    compressor_off_threshold_w: float | None = None  # default 0.8 x on threshold
+    settle_seconds: float = 120.0  # excluded after each start from steady-state stats
+    short_cycling_starts_per_hour: float = 12.0  # flagged at or above
+    nominal_voltage_v: float = 230.0
+    voltage_tolerance_pct: float = 2.0
+    nominal_frequency_hz: float | None = None  # None: nearest of 50 / 60 Hz
+    frequency_tolerance_pct: float = 1.0
+    low_power_factor_below: float = 0.75
+    reference_power_factor: float = 0.98
+
+
+DEFAULT_ELECTRICAL_THRESHOLDS = ElectricalThresholds()
+
+
+@dataclass(frozen=True)
+class ElectricalDiagnostics:
+    summary: dict[str, Any]
+    start_events: pd.DataFrame
+    state: pd.DataFrame  # time, compressor_on, steady
+    findings: list[DiagnosticFinding]
+
+
+def compressor_state(power: pd.DataFrame, th: ElectricalThresholds) -> pd.DataFrame:
+    """time, compressor_on (hysteresis), seconds_since_start and steady (on and settled)."""
+    off = (
+        th.compressor_off_threshold_w
+        if th.compressor_off_threshold_w is not None
+        else th.compressor_on_threshold_w * 0.8
+    )
+    df = pd.DataFrame({"time": pd.to_datetime(power["time"])}).reset_index(drop=True)
+    on = _compressor_state_hysteresis(
+        power["power_W"].reset_index(drop=True), th.compressor_on_threshold_w, off
+    )
+    df["compressor_on"] = on.to_numpy()
+    starts = df["compressor_on"] & ~df["compressor_on"].shift(fill_value=False)
+    start_time = df["time"].where(starts).ffill()
+    df["seconds_since_start"] = (df["time"] - start_time).dt.total_seconds()
+    df.loc[~df["compressor_on"], "seconds_since_start"] = np.nan
+    # A run already in progress when the log starts has no known start: treat as settled.
+    in_progress = df["compressor_on"] & start_time.isna()
+    df["steady"] = df["compressor_on"] & (
+        (df["seconds_since_start"] >= th.settle_seconds) | in_progress
+    )
+    df["start"] = starts
+    return df
+
+
+def _start_events(power: pd.DataFrame, state: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    on = state["compressor_on"].to_numpy()
+    times = state["time"]
+    idx_starts = np.flatnonzero(state["start"].to_numpy())
+    for k, i in enumerate(idx_starts):
+        # run ends at the first off sample after i
+        off_after = np.flatnonzero(~on[i:])
+        end_i = i + int(off_after[0]) if len(off_after) else len(on) - 1
+        prev_off_start = None
+        if i > 0:
+            on_before = np.flatnonzero(on[:i])
+            prev_off_start = int(on_before[-1]) + 1 if len(on_before) else None
+        rows.append(
+            {
+                "start_time": times.iloc[i],
+                "on_minutes": (times.iloc[end_i] - times.iloc[i]).total_seconds() / 60.0,
+                "off_minutes_before": (
+                    (times.iloc[i] - times.iloc[prev_off_start]).total_seconds() / 60.0
+                    if prev_off_start is not None and k > 0
+                    else np.nan
+                ),
+                "first_power_W": power["power_W"].iloc[i],
+                "first_current_A": power["current_A"].iloc[i] if "current_A" in power else np.nan,
+                "complete": bool(len(off_after)),
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "start_time",
+            "on_minutes",
+            "off_minutes_before",
+            "first_power_W",
+            "first_current_A",
+            "complete",
+        ],
+    )
+
+
+def power_factor_losses(pf: float, power_w: float, voltage_v: float, ref_pf: float) -> dict:
+    """Effect of running at `pf` instead of `ref_pf` for the same real power."""
+    current = power_w / (voltage_v * pf)
+    current_ref = power_w / (voltage_v * ref_pf)
+    ratio = ref_pf / pf
+    return {
+        "current_A": current,
+        "current_at_ref_A": current_ref,
+        "current_increase_pct": (ratio - 1.0) * 100.0,
+        "cable_loss_increase_pct": (ratio**2 - 1.0) * 100.0,
+        "apparent_power_VA": power_w / pf,
+        "apparent_power_at_ref_VA": power_w / ref_pf,
+        "reactive_power_var": power_w * math.tan(math.acos(min(pf, 1.0))),
+        "reactive_power_at_ref_var": power_w * math.tan(math.acos(ref_pf)),
+    }
+
+
+def _band_check(series: pd.Series, nominal: float, tol_pct: float) -> dict[str, Any]:
+    s = pd.to_numeric(series, errors="coerce").dropna()
+    lo, hi = nominal * (1 - tol_pct / 100.0), nominal * (1 + tol_pct / 100.0)
+    if s.empty:
+        return {"nominal": nominal, "low": lo, "high": hi, "samples": 0}
+    outside = (s < lo) | (s > hi)
+    return {
+        "nominal": nominal,
+        "low": lo,
+        "high": hi,
+        "samples": len(s),
+        "mean": float(s.mean()),
+        "min": float(s.min()),
+        "max": float(s.max()),
+        "outside_pct": float(outside.mean() * 100.0),
+    }
+
+
+def _mean(series: pd.Series | None, mask: pd.Series) -> float | None:
+    if series is None:
+        return None
+    v = pd.to_numeric(series[mask.to_numpy()], errors="coerce").dropna()
+    return float(v.mean()) if len(v) else None
+
+
+def analyse_electrical_diagnostics(
+    power: pd.DataFrame, th: ElectricalThresholds = DEFAULT_ELECTRICAL_THRESHOLDS
+) -> ElectricalDiagnostics:
+    power = power.sort_values("time").reset_index(drop=True)
+    state = compressor_state(power, th)
+    events = _start_events(power, state)
+
+    t = state["time"]
+    hours = (t.iloc[-1] - t.iloc[0]).total_seconds() / 3600.0 if len(t) > 1 else 0.0
+    starts = int(state["start"].sum())
+    steady = state["steady"]
+
+    def col(name: str) -> pd.Series | None:
+        return power[name] if name in power.columns else None
+
+    freq_mean = _mean(col("frequency_Hz"), pd.Series(True, index=power.index))
+    nominal_hz = th.nominal_frequency_hz or (
+        (60.0 if freq_mean > 55.0 else 50.0) if freq_mean is not None else 50.0
+    )
+    complete = events[events["complete"]]
+    summary: dict[str, Any] = {
+        "duration_hours": hours,
+        "starts": starts,
+        "starts_per_hour": starts / hours if hours > 0 else 0.0,
+        "runtime_percent": float(state["compressor_on"].mean() * 100.0) if len(state) else 0.0,
+        "mean_on_minutes": float(complete["on_minutes"].mean()) if len(complete) else None,
+        "mean_off_minutes": float(events["off_minutes_before"].mean())
+        if events["off_minutes_before"].notna().any()
+        else None,
+        "settle_seconds_excluded": th.settle_seconds,
+        "steady_power_W": _mean(col("power_W"), steady),
+        "steady_current_A": _mean(col("current_A"), steady),
+        "steady_voltage_V": _mean(col("voltage_V"), steady),
+        "steady_power_factor": _mean(col("power_factor"), steady),
+        "off_power_W": _mean(col("power_W"), ~state["compressor_on"]),
+        "max_start_current_A": float(events["first_current_A"].max()) if len(events) else None,
+        "voltage": _band_check(
+            col("voltage_V") if col("voltage_V") is not None else pd.Series(dtype=float),
+            th.nominal_voltage_v,
+            th.voltage_tolerance_pct,
+        ),
+        "frequency": _band_check(
+            col("frequency_Hz") if col("frequency_Hz") is not None else pd.Series(dtype=float),
+            nominal_hz,
+            th.frequency_tolerance_pct,
+        ),
+    }
+
+    findings: list[DiagnosticFinding] = []
+    if summary["starts_per_hour"] >= th.short_cycling_starts_per_hour:
+        findings.append(
+            DiagnosticFinding(
+                code="short_cycling",
+                severity="warning",
+                title="Compressor short cycling",
+                detail=(
+                    f"{summary['starts_per_hour']:.1f} starts/hour (limit "
+                    f"{th.short_cycling_starts_per_hour:g}); mean on-time "
+                    f"{summary['mean_on_minutes'] or float('nan'):.1f} min. Check controller "
+                    "differential, low-pressure cut-out cycling, oversizing or low charge."
+                ),
+            )
+        )
+    for key, name, unit in (
+        ("voltage", "Supply voltage", "V"),
+        ("frequency", "Supply frequency", "Hz"),
+    ):
+        band = summary[key]
+        if band.get("samples") and band["outside_pct"] > 0:
+            tol = th.voltage_tolerance_pct if key == "voltage" else th.frequency_tolerance_pct
+            findings.append(
+                DiagnosticFinding(
+                    code=f"{key}_out_of_range",
+                    severity="warning",
+                    title=f"{name} outside ±{tol:g} %",
+                    detail=(
+                        f"{band['outside_pct']:.2f} % of samples outside "
+                        f"{band['low']:.2f}–{band['high']:.2f} {unit} "
+                        f"(nominal {band['nominal']:g} {unit} ±{tol:g} %); range "
+                        f"{band['min']:.2f}–{band['max']:.2f} {unit}, mean {band['mean']:.2f} {unit}."
+                    ),
+                )
+            )
+    pf = summary["steady_power_factor"]
+    if pf is not None and pf < th.low_power_factor_below and summary["steady_power_W"]:
+        v = summary["steady_voltage_V"] or th.nominal_voltage_v
+        loss = power_factor_losses(pf, summary["steady_power_W"], v, th.reference_power_factor)
+        summary["power_factor_losses"] = loss
+        ref = th.reference_power_factor
+        findings.append(
+            DiagnosticFinding(
+                code="low_power_factor",
+                severity="warning",
+                title=f"Low power factor while running ({pf:.2f})",
+                detail=(
+                    f"Running PF {pf:.2f} < {th.low_power_factor_below:g}. Compared with PF {ref:g} "
+                    f"at the same {summary['steady_power_W']:.0f} W: current {loss['current_A']:.2f} A "
+                    f"vs {loss['current_at_ref_A']:.2f} A (+{loss['current_increase_pct']:.0f} %), "
+                    f"cable/supply I²R losses +{loss['cable_loss_increase_pct']:.0f} %, apparent "
+                    f"power {loss['apparent_power_VA']:.0f} VA vs "
+                    f"{loss['apparent_power_at_ref_VA']:.0f} VA, reactive power "
+                    f"{loss['reactive_power_var']:.0f} var vs {loss['reactive_power_at_ref_var']:.0f} var."
+                ),
+            )
+        )
+    return ElectricalDiagnostics(
+        summary, events, state[["time", "compressor_on", "steady"]], findings
+    )

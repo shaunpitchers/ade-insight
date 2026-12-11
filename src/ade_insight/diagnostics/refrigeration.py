@@ -27,11 +27,17 @@ def design_max_discharge_c(refrigerant: str) -> float:
 
 @dataclass(frozen=True)
 class RefrigerationSample:
+    """One set of readings. Adande channel numbers in brackets.
+
+    Pressure points: suction at the compressor access port; high side just before the
+    condenser (stored as liquid_pressure_bar_g for compatibility).
+    """
+
     refrigerant: str
     suction_pressure_bar_g: float
-    liquid_pressure_bar_g: float
-    suction_line_temp_c: float
-    liquid_line_temp_c: float
+    liquid_pressure_bar_g: float  # high side, measured just before the condenser
+    suction_line_temp_c: float  # compressor suction line (F11)
+    liquid_line_temp_c: float  # condenser outlet (F4)
     product_space_temp_c: float | None = None
     ambient_temp_c: float | None = None
     evaporator_air_in_c: float | None = None  # air-on: air entering the evaporator coil
@@ -41,6 +47,10 @@ class RefrigerationSample:
     discharge_temp_c: float | None = None
     evaporator_airflow_m3h: float | None = None  # volumetric air flow through the coil
     condenser_airflow_m3h: float | None = None
+    evaporator_inlet_temp_c: float | None = None  # F1
+    evaporator_outlet_temp_c: float | None = None  # F2
+    filter_drier_temp_c: float | None = None  # F5
+    compressor_shell_temp_c: float | None = None  # F12 (compressor casing)
 
 
 @dataclass(frozen=True)
@@ -66,6 +76,10 @@ class RefrigerationMetrics:
     condenser_air_recirculation_k: float | None
     evaporator_air_capacity_w: float | None
     condenser_heat_rejection_w: float | None
+    evaporator_superheat_k: float | None
+    evaporator_refrigerant_delta_k: float | None
+    suction_line_gain_k: float | None
+    filter_drier_delta_k: float | None
 
 
 @dataclass(frozen=True)
@@ -83,7 +97,9 @@ METRIC_INFO: dict[str, MetricInfo] = {
         "Suction pressure", "bar abs", "Measured suction pressure + atmospheric."
     ),
     "liquid_pressure_bar_abs": MetricInfo(
-        "Liquid pressure", "bar abs", "Measured liquid-line pressure + atmospheric."
+        "High-side pressure",
+        "bar abs",
+        "Measured pressure just before the condenser + atmospheric.",
     ),
     "evaporating_temp_c": MetricInfo(
         "Evaporating temperature (dew)",
@@ -98,25 +114,30 @@ METRIC_INFO: dict[str, MetricInfo] = {
     "condensing_temp_c": MetricInfo(
         "Condensing temperature (bubble)",
         "°C",
-        "Bubble-point saturation temperature at liquid pressure.",
+        "Bubble-point saturation temperature at high-side pressure.",
     ),
     "condensing_dew_temp_c": MetricInfo(
-        "Condensing temperature (dew)", "°C", "Dew-point saturation temperature at liquid pressure."
+        "Condensing temperature (dew)",
+        "°C",
+        "Dew-point saturation temperature at high-side pressure.",
     ),
     "evaporator_glide_k": MetricInfo(
         "Glide at suction pressure", "K", "Evaporating dew − bubble. Zero for pure refrigerants."
     ),
     "condenser_glide_k": MetricInfo(
-        "Glide at liquid pressure", "K", "Condensing dew − bubble. Zero for pure refrigerants."
+        "Glide at high-side pressure", "K", "Condensing dew − bubble. Zero for pure refrigerants."
     ),
     "superheat_k": MetricInfo(
-        "Suction superheat", "K", "Suction line temperature − evaporating temperature (dew)."
+        "Compressor suction superheat",
+        "K",
+        "Compressor suction line (F11) − evaporating temperature (dew). Total superheat "
+        "reaching the compressor.",
     ),
     "subcooling_k": MetricInfo(
-        "Liquid subcooling", "K", "Condensing temperature (bubble) − liquid line temperature."
+        "Subcooling", "K", "Condensing temperature (bubble) − condenser outlet (F4)."
     ),
     "pressure_ratio": MetricInfo(
-        "Pressure ratio", "", "Liquid pressure ÷ suction pressure (both absolute)."
+        "Pressure ratio", "", "High-side pressure ÷ suction pressure (both absolute)."
     ),
     "temperature_lift_k": MetricInfo(
         "Temperature lift", "K", "Condensing (dew) − evaporating (dew) temperature."
@@ -124,7 +145,7 @@ METRIC_INFO: dict[str, MetricInfo] = {
     "discharge_superheat_k": MetricInfo(
         "Discharge superheat",
         "K",
-        "Discharge line temperature − condensing temperature (dew). Low suggests liquid "
+        "Compressor discharge (F3) − condensing temperature (dew). Low suggests liquid "
         "floodback; high suggests the compressor is running hot.",
     ),
     "evaporator_air_delta_k": MetricInfo(
@@ -174,7 +195,43 @@ METRIC_INFO: dict[str, MetricInfo] = {
         "W",
         "ρ·V̇·cp·(air-off − air-on) from condenser airflow, with air density at air-on temperature.",
     ),
+    "evaporator_superheat_k": MetricInfo(
+        "Evaporator superheat",
+        "K",
+        "Evaporator outlet (F2) − evaporating temperature (dew). Superheat leaving the "
+        "evaporator (expansion device setting); suction-line pressure drop is neglected.",
+    ),
+    "evaporator_refrigerant_delta_k": MetricInfo(
+        "Evaporator refrigerant ΔT (F2 − F1)",
+        "K",
+        "Evaporator outlet − inlet temperature. Without pressures this estimates evaporator "
+        "superheat (good for pure refrigerants; glide distorts it for blends).",
+    ),
+    "suction_line_gain_k": MetricInfo(
+        "Suction line gain (F11 − F2)",
+        "K",
+        "Temperature rise from evaporator outlet to compressor suction, including any "
+        "suction-line heat exchanger (SLHX).",
+    ),
+    "filter_drier_delta_k": MetricInfo(
+        "Filter drier ΔT (F4 − F5)",
+        "K",
+        "Temperature drop across the filter drier. F5 should be close to F4; a larger drop "
+        "indicates a restriction (flashing) in the drier.",
+    ),
 }
+
+# Metrics that need only temperatures (+ airflow); available without pressure readings.
+TEMPERATURE_METRIC_KEYS = (
+    "evaporator_air_delta_k",
+    "condenser_air_delta_k",
+    "condenser_air_recirculation_k",
+    "evaporator_air_capacity_w",
+    "condenser_heat_rejection_w",
+    "evaporator_refrigerant_delta_k",
+    "suction_line_gain_k",
+    "filter_drier_delta_k",
+)
 
 AIR_CP_J_PER_KG_K = 1006.0
 AIR_GAS_CONSTANT_J_PER_KG_K = 287.05
@@ -207,6 +264,8 @@ class DiagnosticThresholds:
     high_condenser_air_delta_above_k: float = 18.0
     high_pressure_ratio_above: float = 8.0
     discharge_safety_margin_k: float = 20.0
+    filter_drier_delta_above_k: float = 2.0
+    evaporator_outlet_colder_than_inlet_k: float = 3.0
 
 
 DEFAULT_THRESHOLDS = DiagnosticThresholds()
@@ -241,6 +300,39 @@ def _diff(a: float | None, b: float | None) -> float | None:
     return float(a) - float(b)
 
 
+def compute_temperature_metrics(
+    *,
+    ambient_temp_c: float | None = None,
+    evaporator_air_in_c: float | None = None,
+    evaporator_air_out_c: float | None = None,
+    condenser_air_in_c: float | None = None,
+    condenser_air_out_c: float | None = None,
+    evaporator_airflow_m3h: float | None = None,
+    condenser_airflow_m3h: float | None = None,
+    evaporator_inlet_temp_c: float | None = None,
+    evaporator_outlet_temp_c: float | None = None,
+    suction_line_temp_c: float | None = None,
+    liquid_line_temp_c: float | None = None,
+    filter_drier_temp_c: float | None = None,
+    **_ignored: Any,
+) -> dict[str, float | None]:
+    """Metrics that need no pressure readings (keys: TEMPERATURE_METRIC_KEYS)."""
+    return {
+        "evaporator_air_delta_k": _diff(evaporator_air_in_c, evaporator_air_out_c),
+        "condenser_air_delta_k": _diff(condenser_air_out_c, condenser_air_in_c),
+        "condenser_air_recirculation_k": _diff(condenser_air_in_c, ambient_temp_c),
+        "evaporator_air_capacity_w": air_side_duty_w(
+            evaporator_airflow_m3h, evaporator_air_in_c, evaporator_air_out_c
+        ),
+        "condenser_heat_rejection_w": air_side_duty_w(
+            condenser_airflow_m3h, condenser_air_in_c, condenser_air_out_c
+        ),
+        "evaporator_refrigerant_delta_k": _diff(evaporator_outlet_temp_c, evaporator_inlet_temp_c),
+        "suction_line_gain_k": _diff(suction_line_temp_c, evaporator_outlet_temp_c),
+        "filter_drier_delta_k": _diff(liquid_line_temp_c, filter_drier_temp_c),
+    }
+
+
 def compute_refrigeration_metrics(
     sample: RefrigerationSample,
     thermo: ThermoProvider,
@@ -261,6 +353,7 @@ def compute_refrigeration_metrics(
     evap_bubble = tsat(suction_abs_bar, 0.0)
     cond_bubble = tsat(liquid_abs_bar, 0.0)
     cond_dew = tsat(liquid_abs_bar, 1.0)
+    temps = compute_temperature_metrics(**asdict(sample))
 
     return RefrigerationMetrics(
         suction_pressure_bar_abs=suction_abs_bar,
@@ -276,19 +369,104 @@ def compute_refrigeration_metrics(
         pressure_ratio=liquid_abs_bar / suction_abs_bar,
         temperature_lift_k=cond_dew - evap_dew,
         discharge_superheat_k=_diff(sample.discharge_temp_c, cond_dew),
-        evaporator_air_delta_k=_diff(sample.evaporator_air_in_c, sample.evaporator_air_out_c),
-        condenser_air_delta_k=_diff(sample.condenser_air_out_c, sample.condenser_air_in_c),
         evaporator_td_k=_diff(sample.evaporator_air_in_c, evap_dew),
         evaporator_approach_k=_diff(sample.evaporator_air_out_c, evap_dew),
         condenser_split_k=_diff(cond_dew, sample.condenser_air_in_c),
-        condenser_air_recirculation_k=_diff(sample.condenser_air_in_c, sample.ambient_temp_c),
-        evaporator_air_capacity_w=air_side_duty_w(
-            sample.evaporator_airflow_m3h, sample.evaporator_air_in_c, sample.evaporator_air_out_c
-        ),
-        condenser_heat_rejection_w=air_side_duty_w(
-            sample.condenser_airflow_m3h, sample.condenser_air_in_c, sample.condenser_air_out_c
-        ),
+        evaporator_superheat_k=_diff(sample.evaporator_outlet_temp_c, evap_dew),
+        **temps,
     )
+
+
+def diagnose_temperatures(
+    metrics: dict[str, Any],
+    thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
+    *,
+    refrigerant: str | None = None,
+    discharge_temp_c: float | None = None,
+) -> list[DiagnosticFinding]:
+    """Rules that need only temperatures (+ airflow). `metrics` holds TEMPERATURE_METRIC_KEYS."""
+    t = thresholds
+    findings: list[DiagnosticFinding] = []
+
+    evap_dt = metrics.get("evaporator_air_delta_k")
+    if evap_dt is not None and evap_dt < t.low_evaporator_air_delta_below_k:
+        findings.append(
+            DiagnosticFinding(
+                code="low_evaporator_air_delta",
+                severity="notice",
+                title="Low evaporator air ΔT (air-on − air-off)",
+                detail=(
+                    f"Air leaving the evaporator is only {evap_dt:.1f} K colder than the air "
+                    f"entering it (limit {t.low_evaporator_air_delta_below_k:g} K): the coil is "
+                    "removing little heat. Check for an iced or blocked coil, fan speed, low "
+                    "load, or refrigerant starvation."
+                ),
+            )
+        )
+    cond_dt = metrics.get("condenser_air_delta_k")
+    if cond_dt is not None and cond_dt > t.high_condenser_air_delta_above_k:
+        findings.append(
+            DiagnosticFinding(
+                code="high_condenser_air_delta",
+                severity="warning",
+                title="High condenser air ΔT (air-off − air-on)",
+                detail=(
+                    f"Air leaving the condenser is {cond_dt:.1f} K warmer than the air entering "
+                    f"it (limit {t.high_condenser_air_delta_above_k:g} K): too little airflow for "
+                    "the heat rejected. Check for a dirty coil, failed or slow fan, or blocked "
+                    "intake."
+                ),
+            )
+        )
+    if discharge_temp_c is not None:
+        design_max = design_max_discharge_c(refrigerant or "")
+        limit = design_max - t.discharge_safety_margin_k
+        discharge = float(discharge_temp_c)
+        name = normalise_refrigerant_name(refrigerant) if refrigerant else "default"
+        if discharge > limit:
+            findings.append(
+                DiagnosticFinding(
+                    code="high_discharge_temperature",
+                    severity="warning",
+                    title="High discharge temperature",
+                    detail=(
+                        f"Discharge {discharge:.1f} °C > {limit:g} °C safe limit "
+                        f"({name} design max {design_max:g} °C − "
+                        f"{t.discharge_safety_margin_k:g} K safety margin): "
+                        "risk of oil breakdown and compressor overheating. Check suction "
+                        "superheat, condenser performance and pressure ratio."
+                    ),
+                )
+            )
+    drier_dt = metrics.get("filter_drier_delta_k")
+    if drier_dt is not None and drier_dt > t.filter_drier_delta_above_k:
+        findings.append(
+            DiagnosticFinding(
+                code="filter_drier_restriction",
+                severity="warning",
+                title="Possible filter drier blockage (F4 − F5)",
+                detail=(
+                    f"Filter drier outlet is {drier_dt:.1f} K colder than the condenser outlet "
+                    f"(limit {t.filter_drier_delta_above_k:g} K): refrigerant is flashing across "
+                    "a restriction. Check / replace the filter drier."
+                ),
+            )
+        )
+    evap_ref_dt = metrics.get("evaporator_refrigerant_delta_k")
+    if evap_ref_dt is not None and evap_ref_dt < -t.evaporator_outlet_colder_than_inlet_k:
+        findings.append(
+            DiagnosticFinding(
+                code="evaporator_outlet_colder_than_inlet",
+                severity="notice",
+                title="Evaporator outlet colder than inlet (F2 < F1)",
+                detail=(
+                    f"Evaporator outlet (F2) is {-evap_ref_dt:.1f} K colder than the inlet (F1), "
+                    f"more than the {t.evaporator_outlet_colder_than_inlet_k:g} K expected from "
+                    "evaporator pressure drop. Check probe positions and channel labels."
+                ),
+            )
+        )
+    return findings
 
 
 def diagnose_refrigeration(
@@ -341,55 +519,14 @@ def diagnose_refrigeration(
                 ),
             )
         )
-    evap_dt = metrics.evaporator_air_delta_k
-    if evap_dt is not None and evap_dt < t.low_evaporator_air_delta_below_k:
-        findings.append(
-            DiagnosticFinding(
-                code="low_evaporator_air_delta",
-                severity="notice",
-                title="Low evaporator air ΔT (air-on − air-off)",
-                detail=(
-                    f"Air leaving the evaporator is only {evap_dt:.1f} K colder than the air "
-                    f"entering it (limit {t.low_evaporator_air_delta_below_k:g} K): the coil is "
-                    "removing little heat. Check for an iced or blocked coil, fan speed, low "
-                    "load, or refrigerant starvation."
-                ),
-            )
+    findings.extend(
+        diagnose_temperatures(
+            asdict(metrics),
+            t,
+            refrigerant=sample.refrigerant if sample is not None else None,
+            discharge_temp_c=sample.discharge_temp_c if sample is not None else None,
         )
-    cond_dt = metrics.condenser_air_delta_k
-    if cond_dt is not None and cond_dt > t.high_condenser_air_delta_above_k:
-        findings.append(
-            DiagnosticFinding(
-                code="high_condenser_air_delta",
-                severity="warning",
-                title="High condenser air ΔT (air-off − air-on)",
-                detail=(
-                    f"Air leaving the condenser is {cond_dt:.1f} K warmer than the air entering "
-                    f"it (limit {t.high_condenser_air_delta_above_k:g} K): too little airflow for "
-                    "the heat rejected. Check for a dirty coil, failed or slow fan, or blocked "
-                    "intake."
-                ),
-            )
-        )
-    if sample is not None and sample.discharge_temp_c is not None:
-        design_max = design_max_discharge_c(sample.refrigerant)
-        limit = design_max - t.discharge_safety_margin_k
-        discharge = float(sample.discharge_temp_c)
-        if discharge > limit:
-            findings.append(
-                DiagnosticFinding(
-                    code="high_discharge_temperature",
-                    severity="warning",
-                    title="High discharge temperature",
-                    detail=(
-                        f"Discharge {discharge:.1f} °C > {limit:g} °C safe limit "
-                        f"({normalise_refrigerant_name(sample.refrigerant)} design max "
-                        f"{design_max:g} °C − {t.discharge_safety_margin_k:g} K safety margin): "
-                        "risk of oil breakdown and compressor overheating. Check suction "
-                        "superheat, condenser performance and pressure ratio."
-                    ),
-                )
-            )
+    )
     if metrics.pressure_ratio > t.high_pressure_ratio_above:
         findings.append(
             DiagnosticFinding(

@@ -114,7 +114,7 @@ def parse_power_txt_si(
 
     Returns df with:
       time, voltage_V, current_A, power_W,
-      power_factor, apparent_power_VA, reactive_power_var
+      power_factor, apparent_power_VA, reactive_power_var, frequency_Hz
     """
     path = Path(path)
     skipped = 0
@@ -130,6 +130,7 @@ def parse_power_txt_si(
     key_pf: str | None = None
     key_va: str | None = None
     key_var: str | None = None
+    key_hz: str | None = None
 
     with path.open("r", encoding="utf-8", errors="ignore") as f:
         for raw in f:
@@ -172,6 +173,11 @@ def parse_power_txt_si(
                     if lab.startswith("VAR_"):
                         key_var = lab
                         break
+
+                # Supply frequency: voltage frequency (VHz_n) preferred over current (IHz_n)
+                key_hz = next((lab for lab in labels if lab.startswith("VHz_")), None) or next(
+                    (lab for lab in labels if lab.startswith("IHz_")), None
+                )
 
                 continue
 
@@ -273,6 +279,11 @@ def parse_power_txt_si(
                 if pf_val is not None:
                     power_factor = pf_val  # dimensionless; unit may be (null)
 
+            frequency_Hz = None
+            if key_hz:
+                hz_str, _hz_unit = data_map.get(key_hz, (None, None))
+                frequency_Hz = _to_float(hz_str) if hz_str is not None else None
+
             # If nothing useful, skip
             if power_W is None and current_A is None and voltage_V is None:
                 skipped += 1
@@ -287,6 +298,7 @@ def parse_power_txt_si(
                     "power_factor": power_factor,
                     "apparent_power_VA": apparent_power_VA,
                     "reactive_power_var": reactive_power_var,
+                    "frequency_Hz": frequency_Hz,
                 }
             )
 
@@ -301,6 +313,7 @@ def parse_power_txt_si(
                 "power_factor",
                 "apparent_power_VA",
                 "reactive_power_var",
+                "frequency_Hz",
             ]
         )
 
