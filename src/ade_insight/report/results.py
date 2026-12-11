@@ -8,11 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ade_insight.core.products import CC4_RH, CC4_T_C, CC5_RH, CC5_T_C
+from ade_insight.core.products import CLIMATE_CLASSES
 
 CLIMATE_NOMINALS: dict[str, tuple[float, float]] = {
-    "CC4": (CC4_T_C, CC4_RH),
-    "CC5": (CC5_T_C, CC5_RH),
+    name: (c.temp_c, c.rh_percent) for name, c in CLIMATE_CLASSES.items()
 }
 
 

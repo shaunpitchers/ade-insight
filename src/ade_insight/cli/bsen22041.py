@@ -163,3 +163,25 @@ def report(
         typer.echo("To complete in the report:")
         for m in built.missing:
             typer.echo(f"- {m}")
+
+
+@app.command("report-photo")
+def report_photo(
+    report_docx: Path = typer.Argument(..., exists=True, help="Generated Word report"),
+    photo: Path = typer.Argument(..., exists=True, help="Photograph of the loaded cabinet"),
+    pdf: bool = typer.Option(True, "--pdf/--no-pdf", help="Refresh the PDF too"),
+):
+    """Add the loaded-cabinet photograph (Figure 2) to a generated report."""
+    from ade_insight.report.docx_report import insert_loaded_photo
+    from ade_insight.report.pdf import PdfUnavailable, docx_to_pdf
+
+    try:
+        insert_loaded_photo(report_docx, photo)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"Photo added: {report_docx}")
+    if pdf:
+        try:
+            typer.echo(f"PDF: {docx_to_pdf(report_docx)[0]}")
+        except PdfUnavailable as e:
+            typer.echo(f"PDF not refreshed: {e}")

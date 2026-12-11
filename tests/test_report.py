@@ -189,6 +189,28 @@ def test_report_structure_and_values(runs, tmp_path):
     assert any("test room" in m for m in built.missing)
 
 
+def _pictures(path: Path) -> int:
+    return len(docx.Document(str(path)).inline_shapes)
+
+
+def test_loaded_photo_added_after_generation(runs, tmp_path):
+    from ade_insight.report.docx_report import insert_loaded_photo
+
+    built = build_report(make_spec(runs), tmp_path / "r.docx")
+    texts = _texts(built.path)
+    assert "[Insert figure 2: Photograph of the loaded cabinet.]" in texts
+    before = _pictures(built.path)
+    insert_loaded_photo(built.path, _png(tmp_path / "photo.png"))
+    texts = _texts(built.path)
+    assert not any("Insert figure 2" in t for t in texts)
+    assert "Figure 2. Photograph of the loaded cabinet." in texts
+    assert _pictures(built.path) == before + 1
+    insert_loaded_photo(built.path, _png(tmp_path / "photo2.png"))  # replace, not add
+    assert _pictures(built.path) == before + 1
+    with pytest.raises(ValueError, match="not found"):
+        insert_loaded_photo(built.path, tmp_path / "nope.png")
+
+
 def test_report_fields_stay_balanced(runs, tmp_path):
     built = build_report(make_spec(runs), tmp_path / "r.docx")
     with zipfile.ZipFile(built.path) as z:
@@ -246,6 +268,18 @@ def test_cli_report(runs, tmp_path):
     assert result.exit_code == 0, result.output
     assert "Word report:" in result.output and "To complete in the report:" in result.output
     assert (tmp_path / "o.docx").is_file()
+    result = CliRunner().invoke(
+        app,
+        [
+            "bsen22041",
+            "report-photo",
+            str(tmp_path / "o.docx"),
+            _png(tmp_path / "p.png"),
+            "--no-pdf",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert not any("Insert figure 2" in t for t in _texts(tmp_path / "o.docx"))
 
 
 @pytest.mark.slow
@@ -325,6 +359,14 @@ def test_gui_generates_report(runs, tmp_path, monkeypatch):
     assert any(
         "PDF not created" in res.warnings.item(i).text() for i in range(res.warnings.count())
     )
+
+    assert any("loaded cabinet" in m for m in res.missing_items())
+    assert res.add_photo.isEnabled()
+    res.photo_requested.emit(Path(_png(tmp_path / "photo.png")))
+    w.jobs.wait(120)
+    app.processEvents()
+    assert not any("loaded cabinet" in m for m in res.missing_items())
+    assert not any("Insert figure 2" in t for t in _texts(res.paths["docx"]))
 
     w.report_inputs.set_spec(ReportSpec())
     w.apply_project_state(state)

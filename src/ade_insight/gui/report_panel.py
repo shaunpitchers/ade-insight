@@ -187,8 +187,9 @@ class ReportInputs(QWidget):
         self.charge.setPlaceholderText("kg, e.g. 0.080")
         self.loading_figure = QLineEdit()
         self.loading_figure.setPlaceholderText("image: loading plan / Test Simulator positions")
+        # Not on the form: the technician adds the photo to the generated report (Report tab).
+        # Kept so report files that name a photo still round-trip.
         self.loading_photo = QLineEdit()
-        self.loading_photo.setPlaceholderText("image: photograph of the loaded cabinet")
 
         cab_box = QGroupBox("Cabinet")
         c = QFormLayout(cab_box)
@@ -201,7 +202,6 @@ class ReportInputs(QWidget):
         c.addRow("Refrigerant:", self.refrigerant)
         c.addRow("Charge (kg):", self.charge)
         c.addRow("Loading figure:", self._picker(self.loading_figure))
-        c.addRow("Loading photo:", self._picker(self.loading_photo))
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Test", "Run folder", "Details"])
@@ -427,6 +427,8 @@ class ReportInputs(QWidget):
 class ReportResults(QWidget):
     """After generating: files, what to complete, and warnings."""
 
+    photo_requested = Signal(Path)  # image chosen for Figure 2 (loaded cabinet)
+
     def __init__(self) -> None:
         super().__init__()
         self.status = QLabel("Add the test runs and details, then press Generate report.")
@@ -437,6 +439,13 @@ class ReportResults(QWidget):
         self.open_pdf = QPushButton("Open PDF")
         self.open_folder = QPushButton("Open folder")
         self.open_folder.setObjectName("secondary")
+        self.add_photo = QPushButton("Add loaded-cabinet photo…")
+        self.add_photo.setToolTip(
+            "Insert the photograph of the loaded cabinet (Figure 2) into the generated report "
+            "and refresh the PDF."
+        )
+        self.add_photo.setEnabled(False)
+        self.add_photo.clicked.connect(self._pick_photo)
         for key, b in (("docx", self.open_word), ("pdf", self.open_pdf), ("dir", self.open_folder)):
             b.clicked.connect(lambda _c=False, k=key: open_path(self.paths[k]))
             b.setEnabled(False)
@@ -450,6 +459,8 @@ class ReportResults(QWidget):
         row = QHBoxLayout()
         for b in (self.open_word, self.open_pdf, self.open_folder):
             row.addWidget(b)
+        row.addSpacing(12)
+        row.addWidget(self.add_photo)
         row.addStretch(1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -470,6 +481,7 @@ class ReportResults(QWidget):
         self.open_word.setEnabled(True)
         self.open_folder.setEnabled(True)
         self.open_pdf.setEnabled(pdf is not None)
+        self.add_photo.setEnabled(True)
         self.missing.clear()
         for m in missing:
             QListWidgetItem(f"•  {m}", self.missing)
@@ -480,6 +492,50 @@ class ReportResults(QWidget):
         for w in warnings:
             QListWidgetItem(f"⚠  {w}", self.warnings)
         self.warnings_title.setText(f"Warnings ({len(warnings)})" if warnings else "No warnings")
+
+    def _pick_photo(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(
+            self,
+            "Photograph of the loaded cabinet",
+            str(self.paths.get("dir", "")),
+            "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff);;All files (*)",
+        )
+        if f:
+            self.photo_requested.emit(Path(f))
+
+    def missing_items(self) -> list[str]:
+        return [
+            self.missing.item(i).text().removeprefix("•  ") for i in range(self.missing.count())
+        ]
+
+    def warning_items(self) -> list[str]:
+        return [
+            self.warnings.item(i).text().removeprefix("⚠  ") for i in range(self.warnings.count())
+        ]
+
+
+def photo_job(
+    docx: Path, image: Path, make_pdf: bool
+) -> Callable[[Callable[[float | None, str], None]], dict]:
+    """Background job: add the loaded-cabinet photo to a generated report, then refresh the PDF."""
+
+    def job(report: Callable[[float | None, str], None]) -> dict:
+        from ade_insight.report.docx_report import insert_loaded_photo
+        from ade_insight.report.pdf import PdfUnavailable, docx_to_pdf
+
+        report(0.1, "Adding the photo")
+        insert_loaded_photo(docx, image)
+        pdf, notes = None, []
+        if make_pdf:
+            report(0.4, "Exporting PDF")
+            try:
+                pdf, notes = docx_to_pdf(docx)
+            except (PdfUnavailable, OSError, subprocess.SubprocessError) as e:
+                notes = [f"PDF not refreshed: {e}"]
+        report(1.0, "Done")
+        return {"docx": docx, "pdf": pdf, "notes": notes}
+
+    return job
 
 
 def report_job(
@@ -509,4 +565,4 @@ def report_job(
     return job
 
 
-__all__ = ["ReportInputs", "ReportResults", "TestSettingsDialog", "report_job"]
+__all__ = ["ReportInputs", "ReportResults", "TestSettingsDialog", "photo_job", "report_job"]

@@ -118,13 +118,53 @@ def test_classify_food_class_m1_and_l1():
 
 
 @pytest.mark.parametrize(
-    ("t", "rh", "expected"),
-    [(30.0, 55.0, "CC4"), (40.5, 42.0, "CC5"), (28.2, 55.0, None), (None, 55.0, None)],
+    ("t", "rh", "expected", "warns"),
+    [
+        (30.0, 55.0, "CC4", False),
+        (40.5, 42.0, "CC5", False),
+        (20.4, 47.5, "CC0", False),
+        (25.0, 62.9, "CC3", False),
+        (35.9, 72.1, "CC7", False),
+        (28.7, 55.0, "CC4", True),  # 1.3 K low: inside ±1 K + 0.5 K probe tolerance
+        (28.2, 55.0, None, True),  # 1.8 K low
+        (30.0, 51.5, None, True),  # RH 3.5 % low
+        (None, 55.0, None, True),
+    ],
 )
-def test_classify_climate_class(t, rh, expected):
+def test_classify_climate_class(t, rh, expected, warns):
     cls, warnings = classify_climate_class(ambient_mean_c=t, rh_mean_percent=rh)
     assert cls == expected
-    assert bool(warnings) == (expected is None)
+    assert bool(warnings) == warns
+
+
+def test_climate_class_miss_names_nearest_class():
+    _, w = classify_climate_class(ambient_mean_c=28.2, rh_mean_percent=55.07)
+    assert w == [
+        (
+            "No climate class met. Nearest is CC4 (30°C, 55% relative humidity): room temperature "
+            "28.20°C is 1.80 K below 30°C (limit ±1.5 K incl. probe tolerance)."
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mn", "mx", "expected"),
+    [
+        (0.0, 4.0, "M0"),
+        (0.0, 4.5, "M0"),  # probe tolerance
+        (0.0, 4.6, "M1"),
+        (3.06, 5.28, "M1"),
+        (-1.4, 5.0, "M1"),
+        (0.0, 6.4, "M2"),
+        (0.0, 6.6, None),
+        (-1.6, 3.0, None),
+    ],
+)
+def test_classify_m_classes(mn, mx, expected):
+    cls, _ = classify_food_class(
+        overall_min_c=mn, overall_mean_c=(mn + mx) / 2, overall_max_c=mx, per_probe_max_c=[mx]
+    )
+    assert cls == expected
 
 
 # ---------------------------------------------------------------------------

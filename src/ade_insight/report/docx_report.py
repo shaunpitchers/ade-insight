@@ -34,6 +34,10 @@ from ade_insight.report.spec import ROOM_ROWS, SETTINGS_ROWS, ReportSpec
 
 DEFAULT_TEMPLATE = Path(__file__).parent / "templates" / "iso22041_report.docx"
 FIGURE_WIDTH = Mm(150)
+# Bookmark on the loaded-cabinet photo's paragraph, so the technician's photo can be added after
+# the report is generated (insert_loaded_photo).
+PHOTO_BOOKMARK = "ADE_LOADED_CABINET_PHOTO"
+PHOTO_CAPTION = "Photograph of the loaded cabinet."
 
 
 @dataclass
@@ -362,12 +366,20 @@ class _Writer:
         self.table_no += 1
         return self.table_no
 
-    def figure(self, image: Path | str | None, caption: str, missing: list[str]) -> None:
+    def figure(
+        self,
+        image: Path | str | None,
+        caption: str,
+        missing: list[str],
+        bookmark: str | None = None,
+    ) -> None:
         self.figure_no += 1
         el = copy.deepcopy(self.tpl.figure)
         for r in el.findall(qn("w:r")):
             el.remove(r)
         p = Paragraph(self._emit(el), self.doc._body)
+        if bookmark:
+            _bookmark(p, bookmark, 9000 + self.figure_no)
         if image and Path(image).is_file():
             p.add_run().add_picture(str(image), width=FIGURE_WIDTH)
         else:
@@ -585,7 +597,7 @@ def _write_test(
             "Cabinet loading and positions of Test Simulators for the test.",
             missing,
         )
-        w.figure(spec.loading_photo, "Photograph of the loaded cabinet.", missing)
+        w.figure(spec.loading_photo, PHOTO_CAPTION, missing, bookmark=PHOTO_BOOKMARK)
 
     w.h3("Stable conditions")
     w.text(
@@ -693,6 +705,51 @@ def _outside(w: _Writer, spec: ReportSpec, missing: list[str]) -> None:
             set_cell(row.cells[2], value)
             if not value:
                 missing.append(f"Product {spec.product or '?'}: {key}")
+
+
+def _bookmark(p: Paragraph, name: str, bm_id: int) -> None:
+    start = p._p.makeelement(qn("w:bookmarkStart"), {qn("w:id"): str(bm_id), qn("w:name"): name})
+    end = p._p.makeelement(qn("w:bookmarkEnd"), {qn("w:id"): str(bm_id)})
+    ppr = p._p.find(qn("w:pPr"))
+    if ppr is not None:
+        ppr.addnext(start)
+    else:
+        p._p.insert(0, start)
+    p._p.append(end)
+
+
+def insert_loaded_photo(docx: str | Path, image: str | Path, out: str | Path | None = None) -> Path:
+    """Put the technician's photo of the loaded cabinet into a generated report, replacing the
+    placeholder. Saves over the report unless `out` is given."""
+    docx, image = Path(docx), Path(image)
+    if not image.is_file():
+        raise ValueError(f"Photo not found: {image}")
+    doc = Document(str(docx))
+    target = None
+    for start in doc.element.body.iter(qn("w:bookmarkStart")):
+        if start.get(qn("w:name")) == PHOTO_BOOKMARK:
+            target = start.getparent()
+            break
+    if target is None or target.tag != qn("w:p"):
+        raise ValueError(
+            "This report has no loaded-cabinet photo placeholder (made by an older version, or "
+            "the photo was already added)."
+        )
+    p = Paragraph(target, doc._body)
+    for r in list(p._p.findall(qn("w:r"))):
+        p._p.remove(r)
+    end = p._p.find(qn("w:bookmarkEnd"))
+    run = p.add_run()
+    try:
+        run.add_picture(str(image), width=FIGURE_WIDTH)
+    except Exception as e:  # python-docx raises various image errors
+        raise ValueError(f"Could not read the photo {image.name}: {e}") from e
+    if end is not None:  # keep the bookmark around the picture so it can be replaced again
+        p._p.remove(end)
+        p._p.append(end)
+    target_path = Path(out) if out else docx
+    doc.save(str(target_path))
+    return target_path
 
 
 def build_report(

@@ -399,7 +399,9 @@ def run_bsen22041(
         )
         classification_warnings.extend(cw)
     else:
-        classification_warnings.append("Ambient columns missing; cannot classify CC4/CC5.")
+        classification_warnings.append(
+            "Ambient columns missing; cannot classify the climate class."
+        )
 
         food_class: str | None = None
     try:
@@ -426,7 +428,7 @@ def run_bsen22041(
         )
         classification_warnings.extend(fw)
     except (TypeError, ValueError):
-        classification_warnings.append("Could not compute food class (M1/L1).")
+        classification_warnings.append("Could not compute the food class.")
 
     designation: str | None = None
     if climate_class and food_class:

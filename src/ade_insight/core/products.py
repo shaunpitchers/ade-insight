@@ -135,14 +135,16 @@ def check_food_temps_against_target(
     mn = float(overall_min_c)
     me = float(overall_mean_c)
     mx = float(overall_max_c)
+    tol = PROBE_TOL_K  # don't flag what the probes cannot resolve
 
     if me < lo or me > hi:
         warnings.append(
             f"Mean food temperature {me:.2f}°C is outside the target range [{lo:.1f}, {hi:.1f}]°C for {cabinet_class}."
         )
-    if mn < lo or mx > hi:
+    if mn < lo - tol or mx > hi + tol:
         warnings.append(
-            f"Food temperature range [{mn:.2f}, {mx:.2f}]°C exceeds the target range [{lo:.1f}, {hi:.1f}]°C for {cabinet_class}."
+            f"Food temperature range [{mn:.2f}, {mx:.2f}]°C exceeds the target range "
+            f"[{lo:.1f}, {hi:.1f}]°C ± {tol:g} K probe tolerance for {cabinet_class}."
         )
 
     return warnings
@@ -186,21 +188,43 @@ def _check_freezer_packs(
 
 
 # -------------------------------
+# Tolerances (ISO 22041) and probe allowance
+# -------------------------------
+# Adande's Pt100 limit (see core.calibration_workbook.ADANDE_PROBE_LIMIT_K); the standard allows
+# 0.8 K. Added to every temperature limit so a reading is only failed when it is outside the
+# limit by more than the probe could be in error.
+PROBE_TOL_K = 0.5
+CLIMATE_T_TOL_K = 1.0  # room temperature, ± K about the class nominal
+CLIMATE_RH_TOL = 3.0  # relative humidity, ± %RH about the class nominal
+
+# Kept for older callers: the food-class allowance is the probe tolerance.
+CLASS_TOL_C = PROBE_TOL_K
+
+
+# -------------------------------
 # Food / pack product classes
 # -------------------------------
+@dataclass(frozen=True)
+class FoodClass:
+    """M classes: every pack's warmest reading <= max_c and coldest >= min_c."""
 
-# Apply tolerance to avoid classification flipping due to tiny spikes/noise
-CLASS_TOL_C = 0.5
+    name: str
+    max_c: float
+    min_c: float = -1.0
 
-# M1 class: -1°C to +5°C (with tolerance)
+
+# Tightest first: a test is given the tightest class it meets.
+M_CLASSES: tuple[FoodClass, ...] = (
+    FoodClass("M0", 4.0),
+    FoodClass("M1", 5.0),
+    FoodClass("M2", 6.0),
+)
 M1_MIN_C = -1.0
 M1_MAX_C = 5.0
 
-# L1 class: FREEZER-style constraints (as you described)
-# - At no point should the maximum pack temp be warmer than -15°C
-#   -> max_of_max <= -15
-# - The warmest pack's minimum should be <= -18°C
-#   -> max_of_min <= -18
+# L1 class: FREEZER-style constraints
+# - At no point should the maximum pack temp be warmer than -15°C -> max_of_max <= -15
+# - The warmest pack's minimum should be <= -18°C -> max_of_min <= -18
 L1_MAX_OF_MAX_C = -15.0
 L1_MAX_OF_MIN_C = -18.0
 
@@ -216,101 +240,88 @@ def classify_food_class(
     """
     Returns (food_class, warnings).
 
-    - "M1" (fridge pack class): min/mean/max within [-1, +5] with tolerance.
-    - "L1" (freezer pack class): max_of_max <= -15 and max_of_min <= -18 with tolerance.
-      (Colder is always fine.)
-
-    Note: per_probe_min_c is optional, but recommended for the L1 "max_of_min" check.
+    - M0 / M1 / M2: warmest pack reading <= +4 / +5 / +6 °C and coldest >= -1 °C; the tightest
+      class met is returned.
+    - L1: max_of_max <= -15 and max_of_min <= -18 (colder is always fine).
+    All limits allow the probe tolerance (PROBE_TOL_K); a note is added when it was needed.
     """
     warnings: list[str] = []
+    tol = PROBE_TOL_K
 
     def _bad(v: float | None) -> bool:
         return v is None or (isinstance(v, float) and math.isnan(v))
 
     if _bad(overall_min_c) or _bad(overall_mean_c) or _bad(overall_max_c):
-        return None, ["Food temperature stats unavailable (cannot classify M1/L1)."]
+        return None, ["Food temperature stats unavailable (cannot classify M/L class)."]
 
     mn = float(overall_min_c)
-    me = float(overall_mean_c)
     mx = float(overall_max_c)
+    if per_probe_max_c:
+        mx = max(mx, *(float(v) for v in per_probe_max_c))
+    max_of_max = mx
 
-    # ---- M1 check (with tolerance) ----
-    m1_lo = M1_MIN_C - CLASS_TOL_C
-    m1_hi = M1_MAX_C + CLASS_TOL_C
-    m1_ok = (mn >= m1_lo) and (mx <= m1_hi) and (m1_lo <= me <= m1_hi)
-
-    # ---- L1 check (freezer-style, with tolerance) ----
-    # max_of_max uses per-probe maxima if available; else overall max
-    if per_probe_max_c and len(per_probe_max_c) > 0:
-        max_of_max = max(float(v) for v in per_probe_max_c)
-    else:
-        max_of_max = mx
+    for cls in M_CLASSES:
+        if mn >= cls.min_c - tol and mx <= cls.max_c + tol:
+            if mx > cls.max_c:
+                warnings.append(
+                    f"{cls.name}: warmest pack {mx:.2f}°C is above +{cls.max_c:g}°C but within "
+                    f"the ±{tol:g} K probe tolerance."
+                )
+            if mn < cls.min_c:
+                warnings.append(
+                    f"{cls.name}: coldest pack {mn:.2f}°C is below {cls.min_c:g}°C but within "
+                    f"the ±{tol:g} K probe tolerance."
+                )
+            return cls.name, warnings
 
     # max_of_min needs per-probe minima ideally; else overall min is a weak proxy
-    if per_probe_min_c and len(per_probe_min_c) > 0:
+    if per_probe_min_c:
         max_of_min = max(float(v) for v in per_probe_min_c)
     else:
         max_of_min = mn
         warnings.append(
             "L1: per-probe minima not provided; using overall min as proxy for max_of_min."
         )
+    if max_of_max <= L1_MAX_OF_MAX_C + tol and max_of_min <= L1_MAX_OF_MIN_C + tol:
+        if max_of_max > L1_MAX_OF_MAX_C or max_of_min > L1_MAX_OF_MIN_C:
+            warnings.append(f"L1 met using the ±{tol:g} K probe tolerance.")
+        return "L1", warnings
 
-    l1_ok = (max_of_max <= (L1_MAX_OF_MAX_C + CLASS_TOL_C)) and (
-        max_of_min <= (L1_MAX_OF_MIN_C + CLASS_TOL_C)
+    m_limits = ", ".join(f"{c.name} ≤ {c.max_c:+g}°C" for c in M_CLASSES)
+    warnings.append(
+        f"Food class not met (packs {mn:.2f} to {mx:.2f}°C). M classes: {m_limits}, all ≥ -1°C; "
+        f"L1: warmest ≤ {L1_MAX_OF_MAX_C:g}°C and every pack reaching ≤ {L1_MAX_OF_MIN_C:g}°C; "
+        f"each ± {tol:g} K probe tolerance."
     )
-
-    # Prefer M1 if it passes; else L1; else None
-    if m1_ok:
-        food_class: str | None = "M1"
-    elif l1_ok:
-        food_class = "L1"
-    else:
-        food_class = None
-
-    # Warnings / diagnostics
-    if food_class == "M1":
-        if mn < m1_lo:
-            warnings.append(
-                f"M1: Food min {mn:.2f}°C is below {m1_lo:.2f}°C (limit -1°C with tol)."
-            )
-        if mx > m1_hi:
-            warnings.append(
-                f"M1: Food max {mx:.2f}°C is above {m1_hi:.2f}°C (limit +5°C with tol)."
-            )
-        if not (m1_lo <= me <= m1_hi):
-            warnings.append(f"M1: Food mean {me:.2f}°C is outside [{m1_lo:.2f}, {m1_hi:.2f}]°C.")
-    elif food_class == "L1":
-        if max_of_max > (L1_MAX_OF_MAX_C + CLASS_TOL_C):
-            warnings.append(
-                f"L1: max_of_max {max_of_max:.2f}°C is warmer than {L1_MAX_OF_MAX_C + CLASS_TOL_C:.2f}°C."
-            )
-        if max_of_min > (L1_MAX_OF_MIN_C + CLASS_TOL_C):
-            warnings.append(
-                f"L1: max_of_min {max_of_min:.2f}°C is warmer than {L1_MAX_OF_MIN_C + CLASS_TOL_C:.2f}°C."
-            )
-    else:
-        # Provide a helpful hint as to why neither class passed
-        warnings.append(
-            f"Food class not met. M1 limits (with tol): [{m1_lo:.2f},{m1_hi:.2f}]°C; "
-            f"L1 limits (with tol): max_of_max <= {L1_MAX_OF_MAX_C + CLASS_TOL_C:.2f}°C and "
-            f"max_of_min <= {L1_MAX_OF_MIN_C + CLASS_TOL_C:.2f}°C."
-        )
-
-    return food_class, warnings
+    return None, warnings
 
 
 # -------------------------------
 # Climate classes
 # -------------------------------
-CC4_T_C = 30.0
-CC4_T_TOL = 1.0
-CC4_RH = 55.0
-CC4_RH_TOL = 5.0
+@dataclass(frozen=True)
+class ClimateClass:
+    name: str
+    temp_c: float
+    rh_percent: float
 
-CC5_T_C = 40.0
-CC5_T_TOL = 1.0
-CC5_RH = 40.0
-CC5_RH_TOL = 5.0
+    @property
+    def label(self) -> str:
+        return f"{self.temp_c:g}°C, {self.rh_percent:g}% relative humidity"
+
+
+CLIMATE_CLASSES: dict[str, ClimateClass] = {
+    c.name: c
+    for c in (
+        ClimateClass("CC0", 20.0, 50.0),
+        ClimateClass("CC3", 25.0, 60.0),
+        ClimateClass("CC4", 30.0, 55.0),
+        ClimateClass("CC5", 40.0, 40.0),
+        ClimateClass("CC7", 35.0, 75.0),
+    )
+}
+CC4_T_C, CC4_RH = 30.0, 55.0
+CC5_T_C, CC5_RH = 40.0, 40.0
 
 
 def classify_climate_class(
@@ -319,29 +330,51 @@ def classify_climate_class(
     rh_mean_percent: float | None,
 ) -> tuple[str | None, list[str]]:
     """
-    Returns (climate_class, warnings) where class is "CC4" or "CC5" or None.
-    Uses mean ambient temp + mean RH.
+    Returns (climate_class, warnings), class one of CLIMATE_CLASSES or None.
+
+    Uses the mean room temperature (Ta) and RH: within ±CLIMATE_T_TOL_K plus the probe tolerance
+    and ±CLIMATE_RH_TOL of a class's nominal. When nothing matches, the warning names the nearest
+    class and by how much each value is out.
     """
     if ambient_mean_c is None or rh_mean_percent is None:
-        return None, ["Ambient mean temp/RH unavailable (cannot classify CC4/CC5)."]
+        return None, ["Ambient mean temp/RH unavailable (cannot classify the climate class)."]
 
     t = float(ambient_mean_c)
     rh = float(rh_mean_percent)
+    t_tol = CLIMATE_T_TOL_K + PROBE_TOL_K
 
-    def in_band(target: float, tol: float, val: float) -> bool:
-        return (target - tol) <= val <= (target + tol)
+    for cls in CLIMATE_CLASSES.values():
+        dt_k = t - cls.temp_c
+        if abs(dt_k) <= t_tol and abs(rh - cls.rh_percent) <= CLIMATE_RH_TOL:
+            if abs(dt_k) > CLIMATE_T_TOL_K:
+                return cls.name, [
+                    (
+                        f"{cls.name}: room temperature {t:.2f}°C is {abs(dt_k):.2f} K "
+                        f"{'above' if dt_k > 0 else 'below'} {cls.temp_c:g}°C; accepted within the "
+                        f"±{CLIMATE_T_TOL_K:g} K tolerance plus ±{PROBE_TOL_K:g} K probe tolerance."
+                    )
+                ]
+            return cls.name, []
 
-    cc4 = in_band(CC4_T_C, CC4_T_TOL, t) and in_band(CC4_RH, CC4_RH_TOL, rh)
-    cc5 = in_band(CC5_T_C, CC5_T_TOL, t) and in_band(CC5_RH, CC5_RH_TOL, rh)
-
-    if cc4:
-        return "CC4", []
-    if cc5:
-        return "CC5", []
-
-    return None, [
-        (
-            f"Ambient means not within CC4 (30±1°C, 55±5%RH) or CC5 (40±1°C, 40±5%RH). "
-            f"Got {t:.2f}°C, {rh:.2f}%RH."
+    nearest = min(
+        CLIMATE_CLASSES.values(),
+        key=lambda c: abs(t - c.temp_c) / t_tol + abs(rh - c.rh_percent) / CLIMATE_RH_TOL,
+    )
+    out = []
+    dt_k = t - nearest.temp_c
+    if abs(dt_k) > t_tol:
+        out.append(
+            f"room temperature {t:.2f}°C is {abs(dt_k):.2f} K {'above' if dt_k > 0 else 'below'} "
+            f"{nearest.temp_c:g}°C (limit ±{t_tol:g} K incl. probe tolerance)"
         )
+    d_rh = rh - nearest.rh_percent
+    if abs(d_rh) > CLIMATE_RH_TOL:
+        out.append(
+            f"RH {rh:.1f}% is {abs(d_rh):.1f}% {'above' if d_rh > 0 else 'below'} "
+            f"{nearest.rh_percent:g}% (limit ±{CLIMATE_RH_TOL:g}%)"
+        )
+    return None, [
+        f"No climate class met. Nearest is {nearest.name} ({nearest.label}): "
+        + "; ".join(out)
+        + "."
     ]

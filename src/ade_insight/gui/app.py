@@ -72,7 +72,7 @@ from ade_insight.gui.project import (
     set_widget_value,
     write_project,
 )
-from ade_insight.gui.report_panel import ReportInputs, ReportResults, report_job
+from ade_insight.gui.report_panel import ReportInputs, ReportResults, photo_job, report_job
 from ade_insight.gui.summary_cards import SummaryCards
 from ade_insight.gui.worker import JobRunner, RunStatus
 
@@ -546,6 +546,7 @@ class MainWindow(QMainWindow):
         self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
         self.report_inputs = ReportInputs()
         self.report_results = ReportResults()
+        self.report_results.photo_requested.connect(self.add_report_photo)
         self.tabs.insertTab(0, self.report_results, "Report")
 
         # ---- Step pages (left) ----
@@ -1772,6 +1773,22 @@ class MainWindow(QMainWindow):
             self.log_line(f"Warning: {w}")
         self.tabs.setCurrentWidget(self.report_results)
         self._job_ended(f"Report saved to {docx_path.parent.name}")
+
+    def add_report_photo(self, image: Path) -> None:
+        res = self.report_results
+        if self.jobs.is_running() or "docx" not in res.paths:
+            return
+        job = photo_job(res.paths["docx"], image, make_pdf="pdf" in res.paths)
+        self._start_job("Report photo", job, self._on_report_photo_done)
+
+    def _on_report_photo_done(self, out: dict[str, Any]) -> None:
+        res = self.report_results
+        missing = [m for m in res.missing_items() if "loaded cabinet" not in m]
+        warnings = [w for w in res.warning_items() if not w.startswith("PDF not refreshed")]
+        res.show_result(
+            out["docx"], out["pdf"] or res.paths.get("pdf"), missing, warnings + out["notes"]
+        )
+        self._job_ended("Photo added to the report")
 
     def _on_diagnostics_done(self, out: Any) -> None:
         run_dir = self.diagnostics.show_result(out)
