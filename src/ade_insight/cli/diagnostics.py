@@ -10,14 +10,16 @@ from ade_insight.diagnostics.schematic import (
     annotate_svg_schematic,
     schematic_values_from_diagnostic,
 )
-from ade_insight.diagnostics.thermo import RefpropThermoProvider
+from ade_insight.diagnostics.thermo import get_thermo_provider
 
 app = typer.Typer(help="Refrigeration diagnostic tools")
 
 
 @app.command("refrigeration")
 def refrigeration(
-    refrigerant: str = typer.Option(..., "--refrigerant", help="REFPROP refrigerant name"),
+    refrigerant: str = typer.Option(
+        ..., "--refrigerant", help="e.g. R290, R600a, R404A, R452A (built-in) or any REFPROP fluid"
+    ),
     suction_pressure_bar_g: float = typer.Option(..., "--suction-pressure-bar-g"),
     liquid_pressure_bar_g: float = typer.Option(..., "--liquid-pressure-bar-g"),
     suction_line_temp_c: float = typer.Option(..., "--suction-line-temp-c"),
@@ -29,7 +31,9 @@ def refrigeration(
     condenser_air_in_c: float | None = typer.Option(None, "--condenser-air-in-c"),
     condenser_air_out_c: float | None = typer.Option(None, "--condenser-air-out-c"),
     discharge_temp_c: float | None = typer.Option(None, "--discharge-temp-c"),
-    refprop_root: str | None = typer.Option(None, "--refprop-root"),
+    refprop_root: str | None = typer.Option(
+        None, "--refprop-root", help="REFPROP folder; built-in tables are used if unavailable"
+    ),
     out_json: Path = typer.Option(Path("out/diagnostics/refrigeration_summary.json"), "--out-json"),
     schematic_svg: Path | None = typer.Option(None, "--schematic-svg"),
     schematic_out: Path | None = typer.Option(None, "--schematic-out"),
@@ -48,8 +52,9 @@ def refrigeration(
         condenser_air_out_c=condenser_air_out_c,
         discharge_temp_c=discharge_temp_c,
     )
-    thermo = RefpropThermoProvider(refprop_root)
+    thermo = get_thermo_provider(refprop_root)
     result = analyse_refrigeration_sample(sample, thermo)
+    typer.echo(f"Thermo source: {result.thermo_source}")
 
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(result.__dict__, indent=2), encoding="utf-8")

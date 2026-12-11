@@ -25,6 +25,7 @@ a = Analysis(
     datas=[
         ("../../src/ade_insight/gui/style.qss", "ade_insight/gui"),
         ("../../src/ade_insight/gui/assets", "ade_insight/gui/assets"),
+        ("../../src/ade_insight/diagnostics/data", "ade_insight/diagnostics/data"),
         *pyside6_datas,
         *mpl_datas,
     ],

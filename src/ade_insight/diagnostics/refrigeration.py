@@ -52,6 +52,7 @@ class RefrigerationDiagnosticResult:
     sample: dict[str, Any]
     metrics: dict[str, Any]
     findings: list[dict[str, str]]
+    thermo_source: str | None = None
 
 
 def gauge_bar_to_abs_bar(value_bar_g: float, *, atmospheric_bar: float = ATM_PRESSURE_BAR) -> float:
@@ -198,4 +199,5 @@ def analyse_refrigeration_sample(
         sample=asdict(sample),
         metrics=asdict(metrics),
         findings=[asdict(finding) for finding in findings],
+        thermo_source=getattr(thermo, "source_name", None),
     )

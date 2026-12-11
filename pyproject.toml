@@ -27,6 +27,7 @@ gui = [
 dev = [
   "pytest>=7",
   "ruff>=0.5",
+  "CoolProp>=6.6",  # regenerate/verify built-in refrigerant tables; not a runtime dependency
 ]
 
 [project.scripts]
@@ -56,4 +57,4 @@ pythonpath = ["src"]
 markers = ["slow: end-to-end runs on recorded test data (deselect with -m 'not slow')"]
 
 [tool.setuptools.package-data]
-ade_insight = ["gui/style.qss", "gui/assets/*.png", "gui/assets/*.svg"]
+ade_insight = ["gui/style.qss", "gui/assets/*.png", "gui/assets/*.svg", "diagnostics/data/*.json"]

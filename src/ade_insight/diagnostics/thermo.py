@@ -25,6 +25,8 @@ class RefpropThermoProvider:
     directly. This keeps diagnostics testable on machines without REFPROP.
     """
 
+    source_name = "REFPROP"
+
     def __init__(self, refprop_root: str | None = None) -> None:
         try:
             from ctREFPROP.ctREFPROP import REFPROPFunctionLibrary
@@ -67,3 +69,13 @@ class RefpropThermoProvider:
         if getattr(result, "ierr", 0):
             raise RuntimeError(getattr(result, "herr", "REFPROP saturation call failed"))
         return float(result.Output[0]) - 273.15
+
+
+def get_thermo_provider(refprop_root: str | None = None) -> ThermoProvider:
+    """REFPROP when it is installed and configured, otherwise the built-in tables."""
+    try:
+        return RefpropThermoProvider(refprop_root)
+    except RefpropUnavailableError:
+        from ade_insight.diagnostics.thermo_tables import TableThermoProvider
+
+        return TableThermoProvider()

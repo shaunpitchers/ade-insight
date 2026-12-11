@@ -95,7 +95,10 @@ adeinsight temperature analyse data/temperature_log.csv
 adeinsight electrical analyse data/power_log.txt
 ```
 
-REFPROP-backed refrigeration diagnostics can be run from measured system data:
+Refrigeration diagnostics can be run from measured system data. R290, R600a, R404A and
+R452A work out of the box using built-in saturation tables; REFPROP is used instead when it
+is installed and `RPPREFIX`/`REFPROP_PATH` (or `--refprop-root`) is set. The output records
+which source was used. Tables are regenerated with `scripts/gen_refrigerant_tables.py`.
 
 ``` bash
 adeinsight diagnostics refrigeration \
