@@ -292,10 +292,13 @@ class MainWindow(QMainWindow):
             self.product_combo.addItem(name)
 
         self.product_hint = QLabel(
-            "Class auto-selected from mean food temperature: freezer if < -5°C, else fridge.\n"
-            "SAEC = M·V + N (M/N depend on class). EEI = 100·AEC/SAEC."
+            "Class auto-selected from mean food temperature:\n"
+            "freezer if < -5°C, else fridge.\n"
+            "SAEC = M·V + N (M/N depend on class).\n"
+            "EEI = 100·AEC/SAEC."
         )
-        # No word wrap: wrapped labels in a QFormLayout over-reserve height (blank gap).
+        # No word wrap (wrapped labels in a QFormLayout over-reserve height); short explicit
+        # lines keep the form narrow enough for the default input-column width.
         self.product_hint.setStyleSheet("color:#555; font-size:9pt;")
 
         # Settings
@@ -338,6 +341,12 @@ class MainWindow(QMainWindow):
         btn_run = QPushButton("Run")
         btn_open = QPushButton("Open output folder")
         btn_exit = QPushButton("Exit")
+        self.btn_diagnose = QPushButton("Diagnose this test")
+        self.btn_diagnose.setToolTip(
+            "Open refrigeration diagnostics with this test's power and temperature files, "
+            "windowed to the last 24 h of the test. Add the pressure log and airflow, then Run."
+        )
+        self.btn_diagnose.clicked.connect(self.diagnose_this_test)
 
         btn_open.setObjectName("secondary")
         btn_load_cols.setObjectName("secondary")
@@ -451,7 +460,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(energy_page, "Energy Label")
 
         # Refrigeration diagnostics: own input form (left stack) and results tab
-        self.diagnostics = DiagnosticsPanel(log=self.log_line)
+        self.diag_plots = PlotBrowser()
+        self.diagnostics = DiagnosticsPanel(
+            log=self.log_line,
+            on_plots=lambda plots: self.diag_plots.set_plots(plots, self._open_plot_viewer),
+        )
+        self.diagnostics.results.add_tab(self.diag_plots, "Plots")
         self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
 
         # Layout
@@ -538,6 +552,7 @@ class MainWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.addWidget(btn_run)
+        btn_row.addWidget(self.btn_diagnose)
         btn_row.addWidget(btn_open)
         btn_row.addWidget(btn_exit)
         left_panel.addLayout(btn_row)
@@ -556,6 +571,7 @@ class MainWindow(QMainWindow):
         is_diag = mode == "diagnostics"
 
         self.left_stack.setCurrentIndex(1 if is_diag else 0)
+        self.btn_diagnose.setVisible(is_bsen)
         diag_index = self.tabs.indexOf(self.diagnostics.results)
         log_index = self.tabs.indexOf(self.log)
         for i in range(self.tabs.count()):
@@ -583,13 +599,38 @@ class MainWindow(QMainWindow):
             )
         elif is_diag:
             self.setWindowTitle("ADE Insight — Refrigeration diagnostics")
-            self.brand_subtitle.setText("Refrigeration system diagnostics from measured readings")
+            self.brand_subtitle.setText(
+                "System diagnostics from the test's power, temperature and pressure logs"
+            )
         elif is_temp:
             self.setWindowTitle("ADE Insight — Temperature analysis")
             self.brand_subtitle.setText("Standalone temperature and humidity analysis")
         else:
             self.setWindowTitle("ADE Insight — Electrical analysis")
             self.brand_subtitle.setText("Standalone electrical and compressor cycling analysis")
+
+    def diagnose_this_test(self) -> None:
+        """Switch to diagnostics with this test's files and its last-24 h window."""
+        temp = self.temp_path.text().strip()
+        power = self.power_path.text().strip()
+        if not temp or not power:
+            QMessageBox.information(
+                self, "Diagnose this test", "Select the Temp/RH CSV and Power TXT first."
+            )
+            return
+        tz = self.tz.text().strip() or "Europe/London"
+        start = end = None
+        try:
+            t0 = pd.Timestamp(self.test_start.text().strip()).tz_localize(tz)
+            start, end = t0 + pd.Timedelta(hours=24), t0 + pd.Timedelta(hours=48)
+        except (ValueError, TypeError):
+            self.log_line("Diagnose this test: test start not parsed; using the whole log.")
+        self.diagnostics.inputs.set_test(power=power, temp=temp, start=start, end=end, tz=tz)
+        self.analysis_mode.setCurrentIndex(self.analysis_mode.findData("diagnostics"))
+        self.log_line(
+            "Diagnostics prefilled from the BS EN test (last 24 h). Add the pressure log, "
+            "refrigerant and airflow if available, then press Run."
+        )
 
     # ---------------------------
     # Auto test-start helper methods (RESTORED as real methods)

@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from ade_insight.diagnostics.refrigeration import RefrigerationSample
@@ -105,6 +107,7 @@ def test_gui_panel_runs_and_shows_results(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(diagnostics_panel.QMessageBox, "critical", lambda *a: errors.append(a[2]))
 
     panel = diagnostics_panel.DiagnosticsPanel()
+    _manual(panel)
     panel.inputs.refrigerant.setCurrentText("R452A")
     for key, value in READINGS.items():
         panel.inputs.fields[key].setText(str(value))
@@ -117,7 +120,7 @@ def test_gui_panel_runs_and_shows_results(qapp, tmp_path, monkeypatch):
     table = panel.results.metrics_table
     labels = [table.item(r, 0).text() for r in range(table.rowCount())]
     assert "Condenser split" in labels
-    assert panel.results.findings_box.count() == 1
+    assert panel.results.findings.toPlainText().count("WARNING:") == 1
 
 
 def test_gui_panel_reports_missing_required_field(qapp, tmp_path, monkeypatch):
@@ -126,5 +129,77 @@ def test_gui_panel_reports_missing_required_field(qapp, tmp_path, monkeypatch):
     errors: list[str] = []
     monkeypatch.setattr(diagnostics_panel.QMessageBox, "critical", lambda *a: errors.append(a[2]))
     panel = diagnostics_panel.DiagnosticsPanel()
+    _manual(panel)
     assert panel.run(tmp_path) is None
     assert errors == ["Suction pressure is required."]
+
+
+def _manual(panel) -> None:
+    from ade_insight.gui.diagnostics_panel import SOURCE_MANUAL
+
+    panel.inputs.source.setCurrentIndex(panel.inputs.source.findData(SOURCE_MANUAL))
+
+
+def test_gui_files_mode_requires_power_file(qapp, tmp_path, monkeypatch):
+    from ade_insight.gui import diagnostics_panel
+
+    errors: list[str] = []
+    monkeypatch.setattr(diagnostics_panel.QMessageBox, "critical", lambda *a: errors.append(a[2]))
+    panel = diagnostics_panel.DiagnosticsPanel()
+    assert panel.inputs.manual_box.isHidden() and not panel.inputs.files_box.isHidden()
+    assert panel.run(tmp_path) is None
+    assert errors == ["Power TXT is required."]
+
+
+DATA = Path(__file__).parent / "data"
+
+
+def test_gui_files_mode_runs_on_test_logs(qapp, tmp_path, monkeypatch):
+    from ade_insight.gui import diagnostics_panel
+
+    errors: list[str] = []
+    monkeypatch.setattr(diagnostics_panel.QMessageBox, "critical", lambda *a: errors.append(a[2]))
+    plots: list = []
+    panel = diagnostics_panel.DiagnosticsPanel(on_plots=plots.extend)
+    panel.inputs.set_test(
+        power=str(DATA / "Tec_CC4_L1_energy_ListMeas-20251003150730-002.txt"),
+        temp=str(DATA / "Tc_50Hz_L1_CC4.csv"),
+        start=pd.Timestamp("2025-10-08 14:00", tz="Europe/London"),
+        end=pd.Timestamp("2025-10-08 17:00", tz="Europe/London"),
+    )
+    panel.inputs.refrigerant.setCurrentText("R290")
+    panel.inputs.fields["evaporator_airflow_m3h"].setText("300")
+
+    run_dir = panel.run(tmp_path)
+
+    assert errors == []
+    for name in ("summary.json", "schematic.svg", "compressor_starts.csv"):
+        assert (run_dir / name).is_file()
+    assert [title for title, _ in plots] == ["Compressor electrical", "System temperatures"]
+    assert panel.results.starts_table.rowCount() > 5
+    assert "F11 compressor suction: suction comp" in panel.results.details.toPlainText()
+    # escaped, not parsed as a tag
+    assert "Evaporator outlet colder than inlet (F2 < F1)" in panel.results.findings.toPlainText()
+    labels = [
+        panel.results.metrics_table.item(r, 0).text()
+        for r in range(panel.results.metrics_table.rowCount())
+    ]
+    assert "Compressor power (running)" in labels and "Filter drier ΔT (F4 − F5)" in labels
+    svg = (run_dir / "schematic.svg").read_text(encoding="utf-8")
+    assert "300 m³/h" in svg and " W<" in svg
+
+
+def test_main_window_diagnose_this_test_prefills(qapp):
+    from ade_insight.gui.app import MainWindow
+
+    w = MainWindow()
+    w.temp_path.setText("temps.csv")
+    w.power_path.setText("power.txt")
+    w.test_start.setText("2025-10-07 14:00:00")
+    w.diagnose_this_test()
+    inputs = w.diagnostics.inputs
+    assert w.analysis_mode.currentData() == "diagnostics"
+    assert inputs.power_file.text() == "power.txt"
+    assert inputs.window_start.text() == "2025-10-08 14:00"
+    assert inputs.window_end.text() == "2025-10-09 14:00"
+    assert w.btn_diagnose.isHidden()

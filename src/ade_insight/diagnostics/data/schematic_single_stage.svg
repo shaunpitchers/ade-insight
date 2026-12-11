@@ -5,6 +5,7 @@
     *_input_label, *_air_on_label, *_air_off_label, *_airflow_label, refrigerant_label:
         measured readings (callouts on the pipes and either side of each coil);
     other *_label <text> elements: calculated metrics (right-hand column);
+    compressor_*_label: compressor electrical running averages (system diagnostics);
     compressor, condenser, evaporator, expansion_valve, discharge_line, liquid_line,
     evaporator_feed, suction_line: receive data-status and a status stroke colour.
   Keep ids unchanged when editing the artwork.
@@ -106,73 +107,115 @@
     <text id="evaporator_airflow_label" x="440" y="502">—</text>
   </g>
 
-  <!-- ============ Refrigerant readings (callouts point at the pipe) ============ -->
+  <!-- ============ Refrigerant readings (callouts point at the pipe; Adande F-channels) ===== -->
   <g stroke="#2f3b52" stroke-width="1.5">
     <line x1="545" y1="182" x2="556" y2="182"/>
     <line x1="104" y1="187" x2="94" y2="187"/>
-    <line x1="489" y1="388" x2="489" y2="411"/>
+    <line x1="104" y1="350" x2="94" y2="350"/>
+    <line x1="489" y1="394" x2="489" y2="411"/>
   </g>
   <g fill="#2f3b52">
     <circle cx="560" cy="182" r="4.5"/>
     <circle cx="90" cy="187" r="4.5"/>
+    <circle cx="90" cy="350" r="4.5"/>
     <circle cx="489" cy="415" r="4.5"/>
   </g>
   <g fill="#ffffff" stroke="#9aa6bd">
     <rect x="440" y="160" width="105" height="44" rx="6"/>
-    <rect x="104" y="158" width="118" height="58" rx="6"/>
-    <rect x="430" y="330" width="118" height="58" rx="6"/>
+    <rect x="104" y="150" width="124" height="72" rx="6"/>
+    <rect x="104" y="330" width="124" height="42" rx="6"/>
+    <rect x="428" y="318" width="122" height="76" rx="6"/>
+    <rect x="606" y="292" width="104" height="134" rx="6"/>
   </g>
   <g font-size="10.5" fill="#555">
     <text x="448" y="175">Discharge</text>
-    <text x="112" y="173">Liquid line</text>
-    <text x="438" y="345">Suction line</text>
+    <text x="112" y="165">Liquid line</text>
+    <text x="112" y="345">Evaporator inlet</text>
+    <text x="436" y="333">Suction line</text>
+    <text x="614" y="307">Running average</text>
   </g>
-  <g font-size="13" font-weight="700" fill="#111">
-    <text id="discharge_temp_input_label" x="448" y="194">—</text>
-    <text id="liquid_pressure_input_label" x="112" y="191">—</text>
-    <text id="liquid_line_temp_input_label" x="112" y="208">—</text>
-    <text id="suction_pressure_input_label" x="438" y="363">—</text>
-    <text id="suction_line_temp_input_label" x="438" y="380">—</text>
+  <g font-size="10" fill="#555">
+    <text x="448" y="195">F3</text>
+    <text x="112" y="183">P</text>
+    <text x="112" y="199">F4</text>
+    <text x="112" y="215">F5 drier</text>
+    <text x="112" y="364">F1</text>
+    <text x="436" y="351">P</text>
+    <text x="436" y="367">F11</text>
+    <text x="436" y="383">F2 evap out</text>
+    <text x="614" y="325">Power</text>
+    <text x="614" y="341">Current</text>
+    <text x="614" y="357">Voltage</text>
+    <text x="614" y="373">PF</text>
+    <text x="614" y="389">Starts/h</text>
+    <text x="614" y="405">Run time</text>
+    <text x="614" y="421">Casing</text>
+  </g>
+  <g font-size="12" font-weight="700" fill="#111" text-anchor="end">
+    <text id="discharge_temp_input_label" x="538" y="195">—</text>
+    <text id="liquid_pressure_input_label" x="221" y="183">—</text>
+    <text id="liquid_line_temp_input_label" x="221" y="199">—</text>
+    <text id="filter_drier_temp_input_label" x="221" y="215">—</text>
+    <text id="evaporator_inlet_temp_input_label" x="221" y="364">—</text>
+    <text id="suction_pressure_input_label" x="543" y="351">—</text>
+    <text id="suction_line_temp_input_label" x="543" y="367">—</text>
+    <text id="evaporator_outlet_temp_input_label" x="543" y="383">—</text>
+    <text id="compressor_power_label" x="703" y="325">—</text>
+    <text id="compressor_current_label" x="703" y="341">—</text>
+    <text id="compressor_voltage_label" x="703" y="357">—</text>
+    <text id="compressor_power_factor_label" x="703" y="373">—</text>
+    <text id="compressor_starts_per_hour_label" x="703" y="389">—</text>
+    <text id="compressor_runtime_label" x="703" y="405">—</text>
+    <text id="compressor_shell_temp_input_label" x="703" y="421">—</text>
   </g>
 
   <!-- ============ Calculated metrics column ============ -->
   <rect x="715" y="20" width="270" height="490" rx="8" fill="#f6f7fb" stroke="#d7d9e3"/>
-  <text x="730" y="46" font-size="13" font-weight="700" fill="#111">Calculated metrics</text>
+  <text x="730" y="44" font-size="13" font-weight="700" fill="#111">Calculated metrics</text>
   <g stroke="#d7d9e3">
-    <line x1="728" y1="276" x2="972" y2="276"/>
-    <line x1="728" y1="396" x2="972" y2="396"/>
+    <line x1="728" y1="250" x2="972" y2="250"/>
+    <line x1="728" y1="376" x2="972" y2="376"/>
+    <line x1="728" y1="454" x2="972" y2="454"/>
   </g>
   <g font-size="11" fill="#555">
-    <text x="730" y="76">Evaporating temp (dew)</text>
-    <text x="730" y="106">Condensing temp (bubble)</text>
-    <text x="730" y="136">Suction superheat</text>
-    <text x="730" y="166">Liquid subcooling</text>
-    <text x="730" y="196">Discharge superheat</text>
-    <text x="730" y="226">Pressure ratio</text>
-    <text x="730" y="256">Temperature lift</text>
-    <text x="730" y="298">Condenser split</text>
-    <text x="730" y="328">Condenser air ΔT (off − on)</text>
-    <text x="730" y="358">Condenser recirculation</text>
-    <text x="730" y="388">Condenser heat rejection</text>
-    <text x="730" y="418">Evaporator TD</text>
-    <text x="730" y="448">Evaporator air ΔT (on − off)</text>
-    <text x="730" y="478">Evaporator capacity (sensible)</text>
+    <text x="730" y="70">Evaporating temp (dew)</text>
+    <text x="730" y="94">Condensing temp (bubble)</text>
+    <text x="730" y="118">Compressor superheat (F11)</text>
+    <text x="730" y="142">Evaporator superheat (F2)</text>
+    <text x="730" y="166">Subcooling (F4)</text>
+    <text x="730" y="190">Discharge superheat (F3)</text>
+    <text x="730" y="214">Pressure ratio</text>
+    <text x="730" y="238">Temperature lift</text>
+    <text x="730" y="268">Condenser split</text>
+    <text x="730" y="292">Condenser air ΔT (off − on)</text>
+    <text x="730" y="316">Condenser recirculation</text>
+    <text x="730" y="340">Condenser heat rejection</text>
+    <text x="730" y="364">Filter drier ΔT (F4 − F5)</text>
+    <text x="730" y="394">Evaporator TD</text>
+    <text x="730" y="418">Evaporator air ΔT (on − off)</text>
+    <text x="730" y="442">Evaporator capacity (sensible)</text>
+    <text x="730" y="472">COP estimate</text>
+    <text x="730" y="496">Energy balance</text>
   </g>
   <g font-size="13" font-weight="700" fill="#111" text-anchor="end">
-    <text id="evaporating_temp_label" x="972" y="76">—</text>
-    <text id="condensing_temp_label" x="972" y="106">—</text>
-    <text id="superheat_label" x="972" y="136">—</text>
+    <text id="evaporating_temp_label" x="972" y="70">—</text>
+    <text id="condensing_temp_label" x="972" y="94">—</text>
+    <text id="superheat_label" x="972" y="118">—</text>
+    <text id="evaporator_superheat_label" x="972" y="142">—</text>
     <text id="subcooling_label" x="972" y="166">—</text>
-    <text id="discharge_superheat_label" x="972" y="196">—</text>
-    <text id="pressure_ratio_label" x="972" y="226">—</text>
-    <text id="temperature_lift_label" x="972" y="256">—</text>
-    <text id="condenser_split_label" x="972" y="298">—</text>
-    <text id="condenser_air_delta_label" x="972" y="328">—</text>
-    <text id="condenser_air_recirculation_label" x="972" y="358">—</text>
-    <text id="condenser_heat_rejection_label" x="972" y="388">—</text>
-    <text id="evaporator_td_label" x="972" y="418">—</text>
-    <text id="evaporator_air_delta_label" x="972" y="448">—</text>
-    <text id="evaporator_air_capacity_label" x="972" y="478">—</text>
+    <text id="discharge_superheat_label" x="972" y="190">—</text>
+    <text id="pressure_ratio_label" x="972" y="214">—</text>
+    <text id="temperature_lift_label" x="972" y="238">—</text>
+    <text id="condenser_split_label" x="972" y="268">—</text>
+    <text id="condenser_air_delta_label" x="972" y="292">—</text>
+    <text id="condenser_air_recirculation_label" x="972" y="316">—</text>
+    <text id="condenser_heat_rejection_label" x="972" y="340">—</text>
+    <text id="filter_drier_delta_label" x="972" y="364">—</text>
+    <text id="evaporator_td_label" x="972" y="394">—</text>
+    <text id="evaporator_air_delta_label" x="972" y="418">—</text>
+    <text id="evaporator_air_capacity_label" x="972" y="442">—</text>
+    <text id="cop_estimate_label" x="972" y="472">—</text>
+    <text id="energy_balance_label" x="972" y="496">—</text>
   </g>
 
   <!-- Diagnostic summary -->

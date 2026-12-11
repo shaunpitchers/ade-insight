@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -56,12 +58,17 @@ def _convert_var_to_var(value: float, unit: str) -> float | None:
     return None
 
 
+_TS_RE = re.compile(r"^\d{4}/\d{2}/\d{2}-\d{2}:\d{2}:\d{2}$")
+
+
 def _parse_timestamp(token: str) -> pd.Timestamp | None:
-    # token format: YYYY/MM/DD-HH:MM:SS
-    ts = pd.to_datetime(token, format="%Y/%m/%d-%H:%M:%S", errors="coerce")
-    if ts is pd.NaT:
+    # token format: YYYY/MM/DD-HH:MM:SS (strptime: per-row pd.to_datetime is ~100x slower)
+    if not _TS_RE.match(token):
         return None
-    return ts
+    try:
+        return pd.Timestamp(datetime.strptime(token, "%Y/%m/%d-%H:%M:%S"))
+    except ValueError:
+        return None
 
 
 def _parse_header_layout(header_line: str) -> list[str]:

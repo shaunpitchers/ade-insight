@@ -33,6 +33,10 @@ DEFAULT_METRIC_ELEMENT_IDS = {
     "evaporator_air_delta_k": "evaporator_air_delta_label",
     "evaporator_air_capacity_w": "evaporator_air_capacity_label",
     "condenser_heat_rejection_w": "condenser_heat_rejection_label",
+    "evaporator_superheat_k": "evaporator_superheat_label",
+    "filter_drier_delta_k": "filter_drier_delta_label",
+    "cop_estimate": "cop_estimate_label",
+    "energy_balance_pct": "energy_balance_label",
 }
 
 # Measured readings -> element ids (callouts on the lines and either side of the coils).
@@ -49,6 +53,20 @@ DEFAULT_SAMPLE_ELEMENT_IDS = {
     "condenser_air_out_c": "condenser_air_off_label",
     "evaporator_airflow_m3h": "evaporator_airflow_label",
     "condenser_airflow_m3h": "condenser_airflow_label",
+    "evaporator_inlet_temp_c": "evaporator_inlet_temp_input_label",
+    "evaporator_outlet_temp_c": "evaporator_outlet_temp_input_label",
+    "filter_drier_temp_c": "filter_drier_temp_input_label",
+    "compressor_shell_temp_c": "compressor_shell_temp_input_label",
+}
+
+# Compressor electrical running averages (system diagnostics summary keys) -> element ids.
+ELECTRICAL_ELEMENT_IDS = {
+    "steady_power_W": ("compressor_power_label", "{:.0f} W"),
+    "steady_current_A": ("compressor_current_label", "{:.2f} A"),
+    "steady_voltage_V": ("compressor_voltage_label", "{:.1f} V"),
+    "steady_power_factor": ("compressor_power_factor_label", "{:.2f}"),
+    "starts_per_hour": ("compressor_starts_per_hour_label", "{:.1f}"),
+    "runtime_percent": ("compressor_runtime_label", "{:.0f} %"),
 }
 
 # Which schematic components each finding implicates (coloured by finding severity).
@@ -60,6 +78,13 @@ FINDING_COMPONENT_IDS = {
     "high_condenser_air_delta": ("condenser",),
     "high_pressure_ratio": ("compressor",),
     "high_discharge_temperature": ("compressor", "discharge_line"),
+    "filter_drier_restriction": ("liquid_line",),
+    "evaporator_outlet_colder_than_inlet": ("evaporator",),
+    "short_cycling": ("compressor",),
+    "very_short_runs": ("compressor",),
+    "low_power_factor": ("compressor",),
+    "voltage_out_of_range": ("compressor",),
+    "frequency_out_of_range": ("compressor",),
 }
 _SEVERITY_RANK = {"ok": 0, "notice": 1, "warning": 2, "fault": 3}
 
@@ -154,6 +179,8 @@ def format_schematic_value(metric: str, value: Any) -> str:
         return f"{number:.0f} W"
     if metric == "pressure_ratio":
         return f"{number:.2f}:1"
+    if metric.endswith("_pct"):
+        return f"{number:+.0f} %"
     return f"{number:.2f}"
 
 
@@ -183,7 +210,10 @@ def schematic_values_from_diagnostic(
         severity = (
             first.get("severity", "") if isinstance(first, dict) else getattr(first, "severity", "")
         )
-        values["diagnostic_summary_label"] = f"{severity.upper()}: {title}" if severity else title
+        text = f"{severity.upper()}: {title}" if severity else title
+        if len(findings) > 1:
+            text += f"  (+{len(findings) - 1} more)"
+        values["diagnostic_summary_label"] = text
     return values
 
 
@@ -217,3 +247,25 @@ def annotate_svg_schematic(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tree.write(out_path, encoding="utf-8", xml_declaration=True)
     return out_path
+
+
+def schematic_values_from_system(result: Any) -> dict[str, str]:
+    """Schematic values for a SystemDiagnosticResult (test-file diagnostics)."""
+    sample: dict[str, Any] = {
+        "refrigerant": result.refrigerant or "—",
+        **result.readings,
+        **result.airflow_m3h,
+    }
+    values = schematic_values_from_diagnostic(
+        {"metrics": result.metrics, "sample": sample, "findings": result.findings}
+    )
+    for key, element_id in (
+        ("suction_pressure_bar_abs", "suction_pressure_input_label"),
+        ("liquid_pressure_bar_abs", "liquid_pressure_input_label"),
+    ):
+        if result.metrics.get(key) is not None:
+            values[element_id] = format_schematic_value(key, result.metrics[key])
+    for key, (element_id, fmt) in ELECTRICAL_ELEMENT_IDS.items():
+        v = result.electrical.get(key)
+        values[element_id] = fmt.format(v) if v is not None else "—"
+    return values

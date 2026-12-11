@@ -28,6 +28,7 @@ from ade_insight.diagnostics.refrigeration import (
     DEFAULT_THRESHOLDS,
     DiagnosticFinding,
     DiagnosticThresholds,
+    MetricInfo,
     RefrigerationSample,
     compute_refrigeration_metrics,
     compute_temperature_metrics,
@@ -56,9 +57,39 @@ class SystemDiagnosticResult:
     pressure: dict[str, Any] | None = None  # pressure-log summary (level 2)
     # Pressure-log samples with saturation temps, superheats and subcooling (for plots).
     timeseries: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+    start_events: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+    temperatures: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+    compressor_state: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+    refrigerant: str | None = None
+    thermo_source: str | None = None
+    threshold_preset: str = DEFAULT_THRESHOLDS.name
+    airflow_m3h: dict[str, float | None] = field(default_factory=dict)  # manual entries
 
     def to_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if k != "timeseries"}
+        frames = {"timeseries", "start_events", "temperatures", "compressor_state"}
+        return {k: v for k, v in asdict(self).items() if k not in frames}
+
+
+# Definitions for the system-level metrics added on top of METRIC_INFO.
+SYSTEM_METRIC_INFO: dict[str, MetricInfo] = {
+    "compressor_power_w": MetricInfo(
+        "Compressor power (running)",
+        "W",
+        "Mean power while running, excluding the settle time after each start.",
+    ),
+    "cop_estimate": MetricInfo(
+        "COP estimate",
+        "",
+        "Evaporator sensible capacity ÷ running compressor power. Sensible only, so it "
+        "under-reads when the coil removes moisture.",
+    ),
+    "energy_balance_pct": MetricInfo(
+        "Energy balance",
+        "%",
+        "(Condenser heat rejection − (evaporator capacity + compressor power)) ÷ "
+        "(capacity + power). Near 0 % when both airflows and probes are right.",
+    ),
+}
 
 
 def detect_ambient_column(columns: list[str]) -> str | None:
@@ -278,6 +309,16 @@ def analyse_system(
         warnings=warnings,
         pressure=pressure_summary,
         timeseries=timeseries,
+        start_events=elec.start_events,
+        temperatures=frame,
+        compressor_state=elec.state,
+        refrigerant=refrigerant,
+        thermo_source=getattr(thermo, "source_name", None) if thermo is not None else None,
+        threshold_preset=thresholds.name,
+        airflow_m3h={
+            "evaporator_airflow_m3h": evaporator_airflow_m3h,
+            "condenser_airflow_m3h": condenser_airflow_m3h,
+        },
     )
 
 
