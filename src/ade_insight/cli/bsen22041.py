@@ -185,3 +185,64 @@ def report_photo(
             typer.echo(f"PDF: {docx_to_pdf(report_docx)[0]}")
         except PdfUnavailable as e:
             typer.echo(f"PDF not refreshed: {e}")
+
+
+@app.command("batch")
+def batch(
+    folder: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder of test logs"),
+    out: Path = typer.Option(Path("out/batch"), "--out", help="Where the batch folder is made"),
+    product: str | None = typer.Option(None, "--product", help="Product for EEI/label (e.g. VCC)"),
+    tz: str = typer.Option("Europe/London", "--tz"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only show the pairs that would run"),
+    report: bool = typer.Option(
+        True, "--report/--no-report", help="Also write report.adereport with the runs placed"
+    ),
+):
+    """Find temperature/power log pairs in a folder (by time overlap) and analyse each pair."""
+    from ade_insight.report.spec import save_report_spec
+    from ade_insight.standards.bsen22041.batch import (
+        report_spec_from_batch,
+        run_batch,
+        scan_folder,
+    )
+
+    try:
+        scan = scan_folder(folder, tz=tz)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    if not scan.pairs:
+        typer.echo("No temperature/power log pairs with overlapping times were found.")
+    for i, p in enumerate(scan.pairs, start=1):
+        typer.echo(
+            f"{i}. {p.temp.path.name}  +  {p.power.path.name}  "
+            f"(test start {p.test_start:%Y-%m-%d %H:%M}, {p.overlap_h:.0f} h overlap)"
+        )
+        for w in p.warnings:
+            typer.echo(f"     ! {w}")
+    for log in scan.unpaired:
+        typer.echo(f"Unpaired {log.kind} log: {log.path.name} ({log.start:%Y-%m-%d %H:%M})")
+    for path, why in scan.skipped:
+        typer.echo(f"Skipped {path.name}: {why}")
+    if dry_run or not scan.pairs:
+        return
+
+    def progress(fraction: float | None, stage: str) -> None:
+        if stage.endswith("Reading temperature file") or stage == "Batch finished":
+            typer.echo(f"[{(fraction or 0) * 100:3.0f}%] {stage}")
+
+    result = run_batch(scan.pairs, out, tz=tz, product_name=product, progress=progress)
+    typer.echo(f"\nBatch folder: {result.batch_dir}")
+    for row in result.rows:
+        if row.error:
+            typer.echo(f"  FAILED {row.name}: {row.error}")
+            continue
+        kwh = f"{row.kwh_per_day:.3f} kWh/24h" if row.kwh_per_day is not None else ""
+        cls = f"{row.climate_class or '?'} {row.food_class or '?'}"
+        typer.echo(f"  {row.name}: {cls}  {kwh}  ({len(row.warnings)} warning(s))")
+    typer.echo(f"Summary: {result.summary_csv}")
+    if report:
+        spec, notes = report_spec_from_batch(result.rows, product or "")
+        path = save_report_spec(result.batch_dir / "report.adereport", spec)
+        typer.echo(f"Report project: {path} (open it in the GUI or run 'bsen22041 report')")
+        for n in notes:
+            typer.echo(f"  Note: {n}")

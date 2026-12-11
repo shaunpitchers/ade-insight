@@ -58,6 +58,7 @@ from ade_insight.analysis.electrical import analyse_electrical
 from ade_insight.analysis.temperature import analyse_temperature
 from ade_insight.core.probe_calibration import format_calibration_lines
 from ade_insight.core.products import PRODUCTS
+from ade_insight.gui.batch_panel import BatchInputs, BatchResults
 from ade_insight.gui.diagnostics_panel import SOURCE_FILES, DiagnosticsPanel
 from ade_insight.gui.probe_calibration import ProbeCalibrationBox
 from ade_insight.gui.project import (
@@ -303,6 +304,7 @@ class MainWindow(QMainWindow):
         self.analysis_mode.addItem("Temperature only", "temperature")
         self.analysis_mode.addItem("Electrical only", "electrical")
         self.analysis_mode.addItem("Refrigeration diagnostics", "diagnostics")
+        self.analysis_mode.addItem("Batch (BS EN 22041)", "batch")
         self.analysis_mode.addItem("Product test report", "report")
         self.analysis_mode.currentIndexChanged.connect(self._on_analysis_mode_changed)
 
@@ -548,6 +550,11 @@ class MainWindow(QMainWindow):
         self.report_results = ReportResults()
         self.report_results.photo_requested.connect(self.add_report_photo)
         self.tabs.insertTab(0, self.report_results, "Report")
+        self.batch_inputs = BatchInputs()
+        self.batch_results = BatchResults()
+        self.tabs.insertTab(0, self.batch_results, "Batch")
+        self.batch_inputs.btn_scan.clicked.connect(self.scan_batch)
+        self.batch_results.report_requested.connect(self.report_from_batch)
 
         # ---- Step pages (left) ----
         file_box = QGroupBox("Test files")
@@ -589,6 +596,7 @@ class MainWindow(QMainWindow):
         self.left_stack.addWidget(self._scroll(test_page))
         self.left_stack.addWidget(diag_scroll)
         self.left_stack.addWidget(self._scroll(self.report_inputs))
+        self.left_stack.addWidget(self._scroll(self.batch_inputs))
 
         cal_page = QWidget()
         cal_layout = QVBoxLayout(cal_page)
@@ -702,6 +710,7 @@ class MainWindow(QMainWindow):
         self.probe_cal.chamber.currentTextChanged.connect(self._update_steps)
         self.probe_cal.changed.connect(self._update_steps)
         self.report_inputs.changed.connect(self._update_steps)
+        self.batch_inputs.changed.connect(self._update_steps)
         self.report_inputs.changed.connect(self._refresh_report_checklist)
         self.setAcceptDrops(True)
         self._project_path: Path | None = None
@@ -714,10 +723,13 @@ class MainWindow(QMainWindow):
         is_electrical = mode == "electrical"
         is_diag = mode == "diagnostics"
         is_report = mode == "report"
+        is_batch = mode == "batch"
 
-        self.left_stack.setCurrentIndex(2 if is_report else 1 if is_diag else 0)
+        self.left_stack.setCurrentIndex(3 if is_batch else 2 if is_report else 1 if is_diag else 0)
         self.btn_diagnose.setVisible(is_bsen)
-        self.btn_run.setText("Generate report" if is_report else "Run analysis")
+        self.btn_run.setText(
+            "Generate report" if is_report else "Run batch" if is_batch else "Run analysis"
+        )
         self._set_step_enabled(1, not (is_electrical or is_report))
         self._set_step_enabled(2, not (is_diag or is_report))
         self.steps.setCurrentRow(0)
@@ -725,30 +737,34 @@ class MainWindow(QMainWindow):
         special = {
             self.tabs.indexOf(self.diagnostics.results): is_diag,
             self.tabs.indexOf(self.report_results): is_report,
+            self.tabs.indexOf(self.batch_results): is_batch,
         }
-        standard = not (is_diag or is_report)
+        standard = not (is_diag or is_report or is_batch)
         log_index = self.tabs.indexOf(self.log)
         for i in range(self.tabs.count()):
             self.tabs.setTabVisible(i, i == log_index or special.get(i, standard))
         if is_diag:
             self.tabs.setCurrentWidget(self.diagnostics.results)
+        elif is_batch:
+            self.tabs.setCurrentWidget(self.batch_results)
         elif is_report:
             self.tabs.setCurrentWidget(self.report_results)
             self._refresh_report_checklist()
-            left, right = self.main_splitter.sizes()
-            if left < 700:  # the report form needs more room than the analysis forms
-                self.main_splitter.setSizes([700, max(left + right - 700, 400)])
         elif self.tabs.currentIndex() in special:
             self.tabs.setCurrentWidget(self.summary_page)
+        if is_report or is_batch:
+            left, right = self.main_splitter.sizes()
+            if left < 700:  # these forms need more room than the analysis forms
+                self.main_splitter.setSizes([700, max(left + right - 700, 400)])
 
         self.temp_path.setEnabled(is_bsen or is_temp)
         self.power_path.setEnabled(is_bsen or is_electrical)
         self.test_start.setEnabled(is_bsen)
         self.product_combo.setEnabled(is_bsen)
-        self.resample_seconds.setEnabled(is_bsen or is_electrical)
-        self.compressor_threshold.setEnabled(is_bsen or is_electrical)
-        self.coverage_max_missing_percent.setEnabled(is_bsen)
-        self.probe_distance_m.setEnabled(is_bsen)
+        self.resample_seconds.setEnabled(is_bsen or is_electrical or is_batch)
+        self.compressor_threshold.setEnabled(is_bsen or is_electrical or is_batch)
+        self.coverage_max_missing_percent.setEnabled(is_bsen or is_batch)
+        self.probe_distance_m.setEnabled(is_bsen or is_batch)
         for combo in (self.combo_ta, self.combo_ground, self.combo_ceiling, self.combo_rh):
             combo.setEnabled(is_bsen or is_temp)
 
@@ -762,6 +778,9 @@ class MainWindow(QMainWindow):
             self.brand_subtitle.setText(
                 "System diagnostics from the test's power, temperature and pressure logs"
             )
+        elif is_batch:
+            self.setWindowTitle("ADE Insight — Batch BS EN 22041")
+            self.brand_subtitle.setText("Analyse every test in a folder of logs")
         elif is_report:
             self.setWindowTitle("ADE Insight — Product test report")
             self.brand_subtitle.setText("ISO 22041 Word/PDF report from BS EN 22041 runs")
@@ -804,6 +823,24 @@ class MainWindow(QMainWindow):
         def ok(path: str) -> bool:
             return bool(path.strip()) and Path(path.strip()).is_file()
 
+        if mode == "batch":
+            scan = self.batch_inputs.scan
+            pairs = len(scan.pairs) if scan else 0
+            first = f"{pairs} pair(s) ✓" if pairs else "required"
+            cal = self.probe_cal
+            cal_note = (
+                f"Chamber {cal.chamber.currentText()}"
+                if cal.workbook.text().strip() and cal.chamber.currentText()
+                else "optional"
+            )
+            labels = [
+                ("1  Batch", first),
+                ("2  Calibration", cal_note),
+                ("3  Settings", "defaults"),
+            ]
+            for row, (title, note) in enumerate(labels):
+                self.steps.item(row).setText(f"{title}\n     {note}")
+            return
         if mode == "report":
             n, runs = len(self.report_inputs.tests), self.report_inputs.runs_added()
             for row, (title, note) in enumerate(
@@ -874,6 +911,7 @@ class MainWindow(QMainWindow):
             "calibration": self.probe_cal.state(),
             "diagnostics": self.diagnostics.inputs.state(),
             "report": self.report_inputs.spec().to_dict(),
+            "batch": self.batch_inputs.state(),
         }
 
     def apply_project_state(self, data: dict[str, Any]) -> list[str]:
@@ -892,6 +930,8 @@ class MainWindow(QMainWindow):
         notes += [f"input '{k}'" for k in skipped]
         notes += self.probe_cal.set_state(data.get("calibration") or {})
         notes += self.diagnostics.inputs.set_state(data.get("diagnostics") or {})
+        if isinstance(data.get("batch"), dict):
+            notes += self.batch_inputs.set_state(data["batch"])
         if isinstance(data.get("report"), dict):
             try:
                 self.report_inputs.set_spec(ReportSpec.from_dict(data["report"]))
@@ -1627,6 +1667,9 @@ class MainWindow(QMainWindow):
         if mode == "report":
             self.generate_report()
             return
+        if mode == "batch":
+            self.run_batch_job(calibration)
+            return
 
         if mode == "diagnostics":
             try:
@@ -1759,6 +1802,77 @@ class MainWindow(QMainWindow):
         self.summary_cards.empty.setText("Run failed — see Logs for details.")
         self.tabs.setCurrentWidget(self.log)
         QMessageBox.critical(self, "Run failed", message)
+
+    # ---------------------------
+    # Batch
+    # ---------------------------
+    def scan_batch(self) -> None:
+        if self.jobs.is_running():
+            return
+        try:
+            job = self.batch_inputs.scan_job(self.tz.text().strip() or "Europe/London")
+        except ValueError as e:
+            QMessageBox.critical(self, "Batch", str(e))
+            return
+        self._start_job("Finding pairs", job, self._on_batch_scanned)
+
+    def _on_batch_scanned(self, scan: Any) -> None:
+        self.batch_inputs.show_scan(scan)
+        self._job_ended(f"Found {len(scan.pairs)} pair(s)")
+
+    def run_batch_job(self, calibration: Any) -> None:
+        tz = self.tz.text().strip() or "Europe/London"
+        options = {
+            "resample_seconds": int(self.resample_seconds.value()),
+            "compressor_on_threshold_w": float(self.compressor_threshold.value()),
+            "coverage_max_missing_percent": float(self.coverage_max_missing_percent.value()),
+            "probe_distance_m": float(self.probe_distance_m.value()),
+            "probe_calibration": calibration,
+        }
+        try:
+            job = self.batch_inputs.run_job(
+                Path(self.out_dir.text().strip() or "out/gui"), tz, options
+            )
+        except ValueError as e:
+            QMessageBox.critical(self, "Batch", str(e))
+            return
+        self._start_job("Batch", job, self._on_batch_done)
+
+    def _on_batch_done(self, result: Any) -> None:
+        self._last_run_dir = result.batch_dir
+        self.batch_results.show_result(result)
+        for row in result.rows:
+            self.log_line(f"{row.name}: {'FAILED ' + row.error if row.error else row.run_dir}")
+        self.tabs.setCurrentWidget(self.batch_results)
+        failed = sum(not r.ok for r in result.rows)
+        self._job_ended(
+            f"Batch finished — {len(result.rows) - failed} of {len(result.rows)} run(s)"
+        )
+
+    def report_from_batch(self) -> None:
+        from ade_insight.standards.bsen22041.batch import report_spec_from_batch
+
+        result = self.batch_results.result
+        if result is None:
+            return
+        if self.report_inputs.runs_added() and (
+            QMessageBox.question(
+                self,
+                "Make report from batch",
+                "The report form already has runs. Replace them with this batch's runs?",
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        spec, notes = report_spec_from_batch(result.rows, self.batch_inputs.product_name() or "")
+        current = self.report_inputs.spec()  # keep the document/cabinet details typed so far
+        current.tests, current.product = spec.tests, spec.product or current.product
+        self.report_inputs.set_spec(current)
+        self.analysis_mode.setCurrentIndex(self.analysis_mode.findData("report"))
+        for n in notes:
+            self.log_line(f"Report: {n}")
+        if notes:
+            QMessageBox.information(self, "Make report from batch", "\n\n".join(notes))
 
     def _refresh_report_checklist(self) -> None:
         if (self.analysis_mode.currentData() or "") != "report":
