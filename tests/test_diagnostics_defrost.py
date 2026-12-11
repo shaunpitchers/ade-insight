@@ -183,3 +183,16 @@ def test_energy_results_exclude_defrost_heater():
     assert r.mean_power_factor_on == pytest.approx(0.80)
     assert r.runtime_percent == pytest.approx(100 * 120 / 300)
     assert r.excluded_hours == pytest.approx(10 / 60)
+
+
+def test_isolated_voltage_dips_are_removed_not_flagged():
+    from ade_insight.diagnostics.electrical import _band_check
+
+    v = pd.Series([230.0] * 50 + [220.0] + [230.0] * 50 + [221.0, 222.0] + [230.0] * 50)
+    band = _band_check(v, 230.0, 2.0, transient_max_samples=2)
+    assert band["transients_removed"] == 2
+    assert band["outside_pct"] == 0.0 and band["min"] == 230.0
+    sustained = _band_check(
+        pd.Series([230.0] * 50 + [220.0] * 3 + [230.0] * 50), 230.0, 2.0, transient_max_samples=2
+    )
+    assert sustained["transients_removed"] == 0 and sustained["outside_pct"] > 0

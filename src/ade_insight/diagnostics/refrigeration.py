@@ -270,8 +270,9 @@ class DiagnosticThresholds:
 
 DEFAULT_THRESHOLDS = DiagnosticThresholds()
 # Freezers run low evaporating temperatures, so a higher pressure ratio is normal
-# (e.g. R600a at −26 °C / 35 °C is about 8.7:1).
-FREEZER_THRESHOLDS = DiagnosticThresholds(name="Freezer", high_pressure_ratio_above=12.0)
+# (e.g. R600a at −26 °C / 35 °C is about 8.7:1; about 12.5:1 is common at extreme
+# conditions). 14:1 is the agreed starting limit.
+FREEZER_THRESHOLDS = DiagnosticThresholds(name="Freezer", high_pressure_ratio_above=14.0)
 THRESHOLD_PRESETS: dict[str, DiagnosticThresholds] = {
     t.name: t for t in (DEFAULT_THRESHOLDS, FREEZER_THRESHOLDS)
 }

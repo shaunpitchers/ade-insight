@@ -11,6 +11,7 @@ from ade_insight.core.energy import _compressor_state_hysteresis
 from ade_insight.diagnostics.defrost import (
     DEFAULT_DEFROST_THRESHOLDS,
     DefrostThresholds,
+    _segments,
     analyse_defrost,
 )
 from ade_insight.diagnostics.refrigeration import DiagnosticFinding
@@ -27,6 +28,9 @@ class ElectricalThresholds:
     voltage_tolerance_pct: float = 2.0
     nominal_frequency_hz: float | None = None  # None: nearest of 50 / 60 Hz
     frequency_tolerance_pct: float = 1.0
+    # Out-of-band runs this short (consecutive samples) are transients: removed from the band
+    # statistics and not flagged.
+    supply_transient_max_samples: int = 2
     low_power_factor_below: float = 0.75
     reference_power_factor: float = 0.98
     defrost: DefrostThresholds = DEFAULT_DEFROST_THRESHOLDS
@@ -181,13 +185,26 @@ def _starts_per_hour(events: pd.DataFrame, starts: int, hours: float) -> float:
     return starts / hours if hours > 0 else 0.0
 
 
-def _band_check(series: pd.Series, nominal: float, tol_pct: float) -> dict[str, Any]:
-    s = pd.to_numeric(series, errors="coerce").dropna()
+def _band_check(
+    series: pd.Series, nominal: float, tol_pct: float, transient_max_samples: int = 0
+) -> dict[str, Any]:
+    """Supply band statistics. Isolated excursions of at most `transient_max_samples`
+    consecutive samples are dropped first and counted in `transients_removed`."""
+    s = pd.to_numeric(series, errors="coerce").dropna().reset_index(drop=True)
     lo, hi = nominal * (1 - tol_pct / 100.0), nominal * (1 + tol_pct / 100.0)
     if s.empty:
-        return {"nominal": nominal, "low": lo, "high": hi, "samples": 0}
+        return {"nominal": nominal, "low": lo, "high": hi, "samples": 0, "transients_removed": 0}
     outside = (s < lo) | (s > hi)
+    transient = np.zeros(len(s), bool)
+    removed = 0
+    if transient_max_samples > 0:
+        for a, b in _segments(outside.to_numpy()):
+            if b - a <= transient_max_samples:
+                transient[a:b] = True
+                removed += 1
+    s, outside = s[~transient], outside[~transient]
     return {
+        "transients_removed": removed,
         "nominal": nominal,
         "low": lo,
         "high": hi,
@@ -262,11 +279,13 @@ def analyse_electrical_diagnostics(
             col("voltage_V") if col("voltage_V") is not None else pd.Series(dtype=float),
             th.nominal_voltage_v,
             th.voltage_tolerance_pct,
+            th.supply_transient_max_samples,
         ),
         "frequency": _band_check(
             col("frequency_Hz") if col("frequency_Hz") is not None else pd.Series(dtype=float),
             nominal_hz,
             th.frequency_tolerance_pct,
+            th.supply_transient_max_samples,
         ),
     }
 

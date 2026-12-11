@@ -665,6 +665,11 @@ def system_details_text(r) -> str:
             lines.append(
                 f"  {key}: mean {band['mean']:.2f}, range {band['min']:.2f}–{band['max']:.2f}, "
                 f"limits {band['low']:.2f}–{band['high']:.2f}, outside {band['outside_pct']:.2f} %"
+                + (
+                    f" ({band['transients_removed']} isolated transient(s) removed)"
+                    if band.get("transients_removed")
+                    else ""
+                )
             )
     if r.pressure is not None:
         sync = r.pressure.get("time_sync", {})
