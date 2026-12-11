@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -46,6 +47,7 @@ from PySide6.QtWidgets import (
 from ade_insight.analysis.electrical import analyse_electrical
 from ade_insight.analysis.temperature import analyse_temperature
 from ade_insight.core.products import PRODUCTS
+from ade_insight.gui.diagnostics_panel import DiagnosticsPanel
 
 # parsing temp only for "load columns" helper
 from ade_insight.io.temp_csv import parse_temp_rh_csv
@@ -272,6 +274,7 @@ class MainWindow(QMainWindow):
         self.analysis_mode.addItem("BS EN 22041", "bsen22041")
         self.analysis_mode.addItem("Temperature only", "temperature")
         self.analysis_mode.addItem("Electrical only", "electrical")
+        self.analysis_mode.addItem("Refrigeration diagnostics", "diagnostics")
         self.analysis_mode.currentIndexChanged.connect(self._on_analysis_mode_changed)
 
         # If user types in test start, don’t overwrite it again
@@ -446,6 +449,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.log, "Logs")
         self.tabs.addTab(energy_page, "Energy Label")
 
+        # Refrigeration diagnostics: own input form (left stack) and results tab
+        self.diagnostics = DiagnosticsPanel(log=self.log_line)
+        self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
+
         # Layout
         root = QWidget()
         self.setCentralWidget(root)
@@ -463,11 +470,23 @@ class MainWindow(QMainWindow):
         left_scroll.setWidgetResizable(True)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         left_scroll.setWidget(left_widget)
-        left_panel.addWidget(left_scroll, 1)
+
+        diag_scroll = QScrollArea()
+        diag_scroll.setWidgetResizable(True)
+        diag_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        diag_scroll.setWidget(self.diagnostics.inputs)
+
+        # Analysis mode sits above the stack so it stays visible when the form swaps.
+        mode_row = QFormLayout()
+        mode_row.addRow("Analysis mode:", self.analysis_mode)
+        left_panel.addLayout(mode_row)
+        self.left_stack = QStackedWidget()
+        self.left_stack.addWidget(left_scroll)
+        self.left_stack.addWidget(diag_scroll)
+        left_panel.addWidget(self.left_stack, 1)
 
         file_box = QGroupBox("Inputs")
         file_form = QFormLayout(file_box)
-        file_form.addRow("Analysis mode:", self.analysis_mode)
 
         temp_row = QHBoxLayout()
         temp_row.addWidget(self.temp_path, 1)
@@ -525,6 +544,17 @@ class MainWindow(QMainWindow):
         is_bsen = mode == "bsen22041"
         is_temp = mode == "temperature"
         is_electrical = mode == "electrical"
+        is_diag = mode == "diagnostics"
+
+        self.left_stack.setCurrentIndex(1 if is_diag else 0)
+        diag_index = self.tabs.indexOf(self.diagnostics.results)
+        log_index = self.tabs.indexOf(self.log)
+        for i in range(self.tabs.count()):
+            self.tabs.setTabVisible(i, i == log_index or (i == diag_index) == is_diag)
+        if is_diag:
+            self.tabs.setCurrentIndex(diag_index)
+        elif self.tabs.currentIndex() == diag_index:
+            self.tabs.setCurrentWidget(self.summary_text)
 
         self.temp_path.setEnabled(is_bsen or is_temp)
         self.power_path.setEnabled(is_bsen or is_electrical)
@@ -542,6 +572,9 @@ class MainWindow(QMainWindow):
             self.brand_subtitle.setText(
                 "Test results analyser for report-ready outputs (BS EN 22041)"
             )
+        elif is_diag:
+            self.setWindowTitle("ADE Insight — Refrigeration diagnostics")
+            self.brand_subtitle.setText("Refrigeration system diagnostics from measured readings")
         elif is_temp:
             self.setWindowTitle("ADE Insight — Temperature analysis")
             self.brand_subtitle.setText("Standalone temperature and humidity analysis")
@@ -1108,6 +1141,12 @@ class MainWindow(QMainWindow):
 
         mode = self.analysis_mode.currentData() or "bsen22041"
 
+        if mode == "diagnostics":
+            run_dir = self.diagnostics.run(Path(out_dir or "out/gui"), parent=self)
+            if run_dir is not None:
+                self._last_run_dir = run_dir
+            return
+
         if mode in {"bsen22041", "temperature"} and (not temp or not Path(temp).exists()):
             QMessageBox.critical(self, "Missing input", "Please select a valid Temp/RH CSV file.")
             return
@@ -1138,7 +1177,7 @@ class MainWindow(QMainWindow):
         self.plots_ambient.clear()
 
         # Focus logs
-        self.tabs.setCurrentIndex(4)
+        self.tabs.setCurrentWidget(self.log)
 
         overrides = {
             "ta_col": self.combo_ta.currentData() or None,
@@ -1242,12 +1281,12 @@ class MainWindow(QMainWindow):
             # Temp stats (only if temp_summary exists in summary.json)
             self._refresh_temp_stats_table()
 
-            self.tabs.setCurrentIndex(0)
+            self.tabs.setCurrentWidget(self.summary_text)
             QMessageBox.information(self, "Run finished", "Run finished successfully.")
         except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
             QMessageBox.critical(self, "Error", f"Run failed:\n{e}")
             self.log_line(f"ERROR: {e}")
-            self.tabs.setCurrentIndex(4)
+            self.tabs.setCurrentWidget(self.log)
 
 
 def main() -> None:

@@ -4,6 +4,12 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+# Keep the default SVG namespace on write (otherwise ElementTree emits ns0: prefixes).
+ET.register_namespace("", "http://www.w3.org/2000/svg")
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+
+DEFAULT_SCHEMATIC_SVG = Path(__file__).resolve().parent / "data" / "schematic_single_stage.svg"
+
 STATUS_COLOURS = {
     "ok": "#1f7a3f",
     "notice": "#b7791f",
@@ -26,6 +32,29 @@ DEFAULT_METRIC_ELEMENT_IDS = {
     "discharge_superheat_k": "discharge_superheat_label",
     "temperature_lift_k": "temperature_lift_label",
 }
+
+# Which schematic components each finding implicates (coloured by finding severity).
+FINDING_COMPONENT_IDS = {
+    "possible_low_charge": ("evaporator", "suction_line"),
+    "possible_overcharge": ("condenser", "liquid_line"),
+    "possible_liquid_line_restriction": ("liquid_line", "expansion_valve"),
+    "low_evaporator_air_delta": ("evaporator",),
+    "high_condenser_air_delta": ("condenser",),
+    "high_pressure_ratio": ("compressor",),
+}
+_SEVERITY_RANK = {"ok": 0, "notice": 1, "warning": 2, "fault": 3}
+
+
+def schematic_status_from_findings(findings: list[dict[str, str]]) -> dict[str, str]:
+    """Map findings to component element ids; the most severe finding per component wins."""
+    status: dict[str, str] = {}
+    for finding in findings:
+        severity = finding.get("severity", "")
+        for element_id in FINDING_COMPONENT_IDS.get(finding.get("code", ""), ()):
+            current = status.get(element_id)
+            if current is None or _SEVERITY_RANK.get(severity, 0) > _SEVERITY_RANK.get(current, 0):
+                status[element_id] = severity
+    return status
 
 
 def _tag_name(element: ET.Element) -> str:
