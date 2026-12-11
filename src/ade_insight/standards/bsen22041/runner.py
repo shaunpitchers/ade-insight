@@ -173,6 +173,12 @@ def _write_energy_label_csv(results_dir: Path, payload: dict[str, Any] | None) -
         w.writerow(row)
 
 
+# The energy figures use only the last 24 h of power; gaps elsewhere in the power log are not
+# reported. Loggers stop a few seconds short of a window boundary: allow 5 minutes.
+POWER_WINDOWS = frozenset({"test_last_24h"})
+COVERAGE_TOLERANCE_S = 300.0
+
+
 def run_bsen22041(
     *,
     temp_file: Path,
@@ -239,6 +245,8 @@ def run_bsen22041(
         test_start_time=test_start,
         tz=tz,
         resample_seconds=resample_seconds,
+        power_windows=POWER_WINDOWS,
+        coverage_tolerance_s=COVERAGE_TOLERANCE_S,
     )
 
     export_aligned_windows(temp_w, power_w, out_dir=run_dir, prefix=prefix, merge=True)
@@ -247,8 +255,7 @@ def run_bsen22041(
     # Coverage gate policy
     max_missing = float(coverage_max_missing_percent) / 100.0
     required_temp_windows = {"stable_24h", "test_48h", "test_first_24h", "test_last_24h"}
-    required_power_windows = {"test_last_24h"}  # stable_24h not required for power
-    warn_power_windows = {"test_48h", "test_first_24h"}
+    required_power_windows = POWER_WINDOWS
 
     failed: list[str] = []
 
@@ -264,13 +271,6 @@ def run_bsen22041(
         if miss > max_missing:
             failed.append(
                 f"Power window {wname}: missing={miss * 100:.2f}% (limit {coverage_max_missing_percent:.2f}%)"
-            )
-
-    for wname in sorted(warn_power_windows):
-        miss = qc.power_missing_frac.get(wname, None)
-        if miss is not None and miss > max_missing:
-            warnings.append(
-                f"Power window {wname} missing={miss * 100:.2f}% (limit {coverage_max_missing_percent:.2f}%)"
             )
 
     step(0.55, "Energy results and electrical plots")

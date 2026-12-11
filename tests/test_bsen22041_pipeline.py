@@ -307,6 +307,27 @@ def test_align_reports_missing_power_before_logger_start():
     assert qc.power_missing_frac["test_last_24h"] == 0.0
 
 
+def test_align_warns_only_for_checked_power_windows_with_tolerance():
+    temp, power = _synthetic_logs("2026-01-01 00:00:05")  # starts 5 s after the stable window
+    power = power[power["time"] >= pd.Timestamp("2026-01-02 12:00:00", tz=TZ)]
+    _, _, strict = align_bsen22041_by_test_start(
+        temp, power, test_start_time="2026-01-02 00:00:00", tz=TZ, resample_seconds=10
+    )
+    assert any(w.startswith("Temp does not fully cover 'stable_24h'") for w in strict.warnings)
+    assert any("Power missing" in w and "'stable_24h'" in w for w in strict.warnings)
+    _, _, qc = align_bsen22041_by_test_start(
+        temp,
+        power,
+        test_start_time="2026-01-02 00:00:00",
+        tz=TZ,
+        resample_seconds=10,
+        power_windows={"test_last_24h"},
+        coverage_tolerance_s=300,
+    )
+    assert qc.warnings == []
+    assert qc.power_missing_frac["stable_24h"] == 1.0  # still measured, just not warned
+
+
 def test_align_off_grid_test_start():
     # A test start that is not a multiple of resample_seconds past midnight must still align.
     temp, power = _synthetic_logs("2026-01-01 00:00:00", hours=73)

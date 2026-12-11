@@ -1,8 +1,10 @@
 # src/ade_insight/core/align_bsen22041.py
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -135,7 +137,16 @@ def align_bsen22041_by_test_start(
     temp_resample: str = "mean",
     power_resample: str = "mean",
     warn_if_missing_over: float = 0.01,
+    power_windows: Collection[str] | None = None,
+    coverage_tolerance_s: float = 0.0,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], AlignQC]:
+    """Cut both logs into the BS EN 22041 windows on a common grid.
+
+    `power_windows`: windows whose power coverage/gaps are warned about (None: all). Missing
+    fractions are still computed for every window. `coverage_tolerance_s`: a log may start or
+    end this much inside a window boundary without a coverage warning (loggers stop a few
+    seconds short).
+    """
     # Parse and localize test start time
     t0 = pd.to_datetime(test_start_time)
     if t0.tzinfo is None:
@@ -171,13 +182,21 @@ def align_bsen22041_by_test_start(
     warnings: list[str] = []
 
     # Coverage check
+    tol = pd.Timedelta(seconds=float(coverage_tolerance_s))
+
+    def short(rng: tuple[pd.Timestamp, pd.Timestamp], w: Any) -> bool:
+        return w.start < rng[0] - tol or w.end > rng[1] + tol
+
+    def power_checked(name: str) -> bool:
+        return power_windows is None or name in power_windows
+
     for w in windows:
-        if w.start < temp_range[0] or w.end > temp_range[1]:
+        if short(temp_range, w):
             warnings.append(
                 f"Temp does not fully cover '{w.name}' ({w.start}..{w.end}); "
                 f"temp range is {temp_range[0]}..{temp_range[1]}."
             )
-        if w.start < power_range[0] or w.end > power_range[1]:
+        if power_checked(w.name) and short(power_range, w):
             warnings.append(
                 f"Power does not fully cover '{w.name}' ({w.start}..{w.end}); "
                 f"power range is {power_range[0]}..{power_range[1]}."
@@ -213,7 +232,7 @@ def align_bsen22041_by_test_start(
                     f"Temp missing > {warn_if_missing_over * 100:.1f}% in '{w.name}' "
                     f"({temp_miss[w.name] * 100:.2f}% fully-missing rows)."
                 )
-            if power_miss[w.name] > warn_if_missing_over:
+            if power_miss[w.name] > warn_if_missing_over and power_checked(w.name):
                 warnings.append(
                     f"Power missing > {warn_if_missing_over * 100:.1f}% in '{w.name}' "
                     f"({power_miss[w.name] * 100:.2f}% fully-missing rows)."
