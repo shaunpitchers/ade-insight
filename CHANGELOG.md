@@ -27,6 +27,44 @@ https://semver.org/
 
 ---
 
+## [0.4.0] - 2026-12-11
+
+### Added
+
+* ISO 22041 product test report (Word, and PDF via Word or LibreOffice) built from BS EN runs:
+  standard test points (CC4/CC5 freezer and fridge, 2 or 4 per report, pending points as
+  placeholders), template defaults for cabinet settings and test room, loaded-cabinet photo step,
+  current Adande logo, remembered prepared/checked-by names, revision bump and a guided checklist
+* Batch BS EN 22041 analysis of a folder of logs (`adeinsight bsen22041 batch`, GUI batch mode):
+  temperature and power logs paired by overlapping time, summary CSV, and a report started with
+  each run in its test point
+* Climate classes CC0, CC3, CC4, CC5 and CC7 with room ±1 °C and RH ±3 % tolerance; food classes
+  M0, M1 and M2 (minimum above −1 °C), all with probe tolerance
+* VCS, VCR and VLS product dimensions
+* Refrigeration system diagnostics (levels 1 and 2) in the CLI and GUI: built-in refrigerant
+  saturation tables, condenser split and other metrics, high discharge temperature flag, airflow
+  and air-side duty, pressure log time sync and freezer preset, redesigned schematic
+* Electric and natural defrost detection; defrost heater excluded from BS EN runtime and ON/OFF
+  figures (still counted in kWh)
+* Per-probe calibration and manual offsets, annual chamber calibration workbook and probe IDs
+* GUI: background analysis with a progress bar, workflow layout with summary cards, and
+  project files
+
+### Changed
+
+* BS EN coverage QC checks power only over the last 24 h (the energy window) and allows logs to
+  stop up to 5 minutes short of a window boundary
+* `ade_insight.__version__` now matches the package version (was still 0.2.0)
+
+### Fixed
+
+* Windows aligned when the test start is off the resample grid
+* Freezer target check applied per pack
+* Isolated supply dips ignored; freezer pressure-ratio limit 14:1
+* GUI arrows rendering as rectangles and an oversized window
+
+---
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
