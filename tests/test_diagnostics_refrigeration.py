@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from ade_insight.diagnostics.refrigeration import (
     RefrigerationSample,
     analyse_refrigeration_sample,
@@ -63,7 +65,7 @@ def _full_sample(**overrides):
         "evaporator_air_out_c": -6.0,
         "condenser_air_in_c": 32.0,
         "condenser_air_out_c": 40.0,
-        "discharge_temp_c": 85.0,
+        "discharge_temp_c": 75.0,
     }
     values.update(overrides)
     return RefrigerationSample(**values)
@@ -82,7 +84,7 @@ def test_all_metrics_use_documented_definitions():
     assert m["superheat_k"] == 6.0  # -4 - (-10 dew)
     assert m["subcooling_k"] == 4.0  # 38 bubble - 34
     assert m["temperature_lift_k"] == 52.0  # 42 dew - (-10 dew)
-    assert m["discharge_superheat_k"] == 43.0  # 85 - 42 dew
+    assert m["discharge_superheat_k"] == 33.0  # 75 - 42 dew
     assert m["evaporator_air_delta_k"] == 4.0  # air-on -2 - air-off -6
     assert m["condenser_air_delta_k"] == 8.0  # air-off 40 - air-on 32
     assert m["evaporator_td_k"] == 8.0  # air-on -2 - (-10 dew)
@@ -135,3 +137,38 @@ def test_custom_thresholds_are_applied_and_recorded():
     r = analyse_refrigeration_sample(_full_sample(), GlideFakeThermoProvider(), strict)
     assert r.findings[0]["code"] == "high_pressure_ratio"
     assert r.threshold_preset == "Strict"
+
+
+@pytest.mark.parametrize(
+    ("refrigerant", "discharge", "flagged"),
+    [
+        ("R290", 80.0, False),  # design 100 - 20 K margin = 80: at the limit is fine
+        ("R290", 80.1, True),
+        ("R404A", 85.0, True),
+        ("R452A", 79.0, False),
+        ("R600a", 75.0, False),  # design 95 - 20 = 75
+        ("R600a", 75.5, True),
+        ("R134a", 81.0, True),  # unknown refrigerant falls back to 100 degC design max
+    ],
+)
+def test_high_discharge_temperature_rule(refrigerant, discharge, flagged):
+    r = analyse_refrigeration_sample(
+        _full_sample(refrigerant=refrigerant, discharge_temp_c=discharge),
+        GlideFakeThermoProvider(),
+    )
+    codes = [f["code"] for f in r.findings]
+    assert ("high_discharge_temperature" in codes) == flagged
+
+
+def test_high_discharge_detail_states_limit_and_margin():
+    r = analyse_refrigeration_sample(
+        _full_sample(refrigerant="R600a", discharge_temp_c=90.0), GlideFakeThermoProvider()
+    )
+    f = next(f for f in r.findings if f["code"] == "high_discharge_temperature")
+    assert "90.0 °C > 75 °C safe limit" in f["detail"]
+    assert "R600A design max 95 °C − 20 K safety margin" in f["detail"]
+
+
+def test_discharge_rule_skipped_without_discharge_reading():
+    r = analyse_refrigeration_sample(_full_sample(discharge_temp_c=None), GlideFakeThermoProvider())
+    assert all(f["code"] != "high_discharge_temperature" for f in r.findings)

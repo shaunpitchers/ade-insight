@@ -41,6 +41,7 @@ FINDING_COMPONENT_IDS = {
     "low_evaporator_air_delta": ("evaporator",),
     "high_condenser_air_delta": ("condenser",),
     "high_pressure_ratio": ("compressor",),
+    "high_discharge_temperature": ("compressor", "discharge_line"),
 }
 _SEVERITY_RANK = {"ok": 0, "notice": 1, "warning": 2, "fault": 3}
 

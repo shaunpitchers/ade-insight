@@ -4,8 +4,25 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from ade_insight.diagnostics.thermo import ThermoProvider
+from ade_insight.diagnostics.thermo_tables import normalise_refrigerant_name
 
 ATM_PRESSURE_BAR = 1.01325
+
+# Compressor design maximum discharge temperature by refrigerant (degC). The diagnostic
+# limit is this minus DiagnosticThresholds.discharge_safety_margin_k.
+DEFAULT_DESIGN_MAX_DISCHARGE_C = 100.0
+DESIGN_MAX_DISCHARGE_C: dict[str, float] = {
+    "R290": 100.0,
+    "R404A": 100.0,
+    "R452A": 100.0,
+    "R600A": 95.0,
+}
+
+
+def design_max_discharge_c(refrigerant: str) -> float:
+    return DESIGN_MAX_DISCHARGE_C.get(
+        normalise_refrigerant_name(refrigerant), DEFAULT_DESIGN_MAX_DISCHARGE_C
+    )
 
 
 @dataclass(frozen=True)
@@ -158,6 +175,7 @@ class DiagnosticThresholds:
     low_evaporator_air_delta_below_k: float = 2.0
     high_condenser_air_delta_above_k: float = 18.0
     high_pressure_ratio_above: float = 8.0
+    discharge_safety_margin_k: float = 20.0
 
 
 DEFAULT_THRESHOLDS = DiagnosticThresholds()
@@ -239,6 +257,8 @@ def compute_refrigeration_metrics(
 def diagnose_refrigeration(
     metrics: RefrigerationMetrics,
     thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
+    *,
+    sample: RefrigerationSample | None = None,
 ) -> list[DiagnosticFinding]:
     t = thresholds
     sh = metrics.superheat_k
@@ -314,6 +334,25 @@ def diagnose_refrigeration(
                 ),
             )
         )
+    if sample is not None and sample.discharge_temp_c is not None:
+        design_max = design_max_discharge_c(sample.refrigerant)
+        limit = design_max - t.discharge_safety_margin_k
+        discharge = float(sample.discharge_temp_c)
+        if discharge > limit:
+            findings.append(
+                DiagnosticFinding(
+                    code="high_discharge_temperature",
+                    severity="warning",
+                    title="High discharge temperature",
+                    detail=(
+                        f"Discharge {discharge:.1f} °C > {limit:g} °C safe limit "
+                        f"({normalise_refrigerant_name(sample.refrigerant)} design max "
+                        f"{design_max:g} °C − {t.discharge_safety_margin_k:g} K safety margin): "
+                        "risk of oil breakdown and compressor overheating. Check suction "
+                        "superheat, condenser performance and pressure ratio."
+                    ),
+                )
+            )
     if metrics.pressure_ratio > t.high_pressure_ratio_above:
         findings.append(
             DiagnosticFinding(
@@ -346,7 +385,7 @@ def analyse_refrigeration_sample(
     thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
 ) -> RefrigerationDiagnosticResult:
     metrics = compute_refrigeration_metrics(sample, thermo)
-    findings = diagnose_refrigeration(metrics, thresholds)
+    findings = diagnose_refrigeration(metrics, thresholds, sample=sample)
     return RefrigerationDiagnosticResult(
         sample=asdict(sample),
         metrics=asdict(metrics),

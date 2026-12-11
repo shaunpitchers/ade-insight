@@ -21,7 +21,7 @@ READINGS = {
     "liquid_pressure_bar_g": 17.5,
     "suction_line_temp_c": -8.0,
     "liquid_line_temp_c": 35.0,
-    "discharge_temp_c": 82.0,
+    "discharge_temp_c": 75.0,
     "ambient_temp_c": 30.0,
     "evaporator_air_in_c": -1.0,
     "evaporator_air_out_c": -5.0,
