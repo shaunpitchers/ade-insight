@@ -17,20 +17,38 @@ STATUS_COLOURS = {
     "fault": "#8a1c1c",
 }
 
+# Calculated metrics -> element ids (the metrics column).
 DEFAULT_METRIC_ELEMENT_IDS = {
-    "suction_pressure_bar_abs": "suction_pressure_label",
-    "liquid_pressure_bar_abs": "liquid_pressure_label",
     "evaporating_temp_c": "evaporating_temp_label",
     "condensing_temp_c": "condensing_temp_label",
     "superheat_k": "superheat_label",
     "subcooling_k": "subcooling_label",
-    "pressure_ratio": "pressure_ratio_label",
-    "evaporator_air_delta_k": "evaporator_air_delta_label",
-    "condenser_air_delta_k": "condenser_air_delta_label",
-    "condenser_split_k": "condenser_split_label",
-    "evaporator_td_k": "evaporator_td_label",
     "discharge_superheat_k": "discharge_superheat_label",
+    "pressure_ratio": "pressure_ratio_label",
     "temperature_lift_k": "temperature_lift_label",
+    "condenser_split_k": "condenser_split_label",
+    "condenser_air_delta_k": "condenser_air_delta_label",
+    "condenser_air_recirculation_k": "condenser_air_recirculation_label",
+    "evaporator_td_k": "evaporator_td_label",
+    "evaporator_air_delta_k": "evaporator_air_delta_label",
+    "evaporator_air_capacity_w": "evaporator_air_capacity_label",
+    "condenser_heat_rejection_w": "condenser_heat_rejection_label",
+}
+
+# Measured readings -> element ids (callouts on the lines and either side of the coils).
+DEFAULT_SAMPLE_ELEMENT_IDS = {
+    "refrigerant": "refrigerant_label",
+    "suction_pressure_bar_g": "suction_pressure_input_label",
+    "suction_line_temp_c": "suction_line_temp_input_label",
+    "liquid_pressure_bar_g": "liquid_pressure_input_label",
+    "liquid_line_temp_c": "liquid_line_temp_input_label",
+    "discharge_temp_c": "discharge_temp_input_label",
+    "evaporator_air_in_c": "evaporator_air_on_label",
+    "evaporator_air_out_c": "evaporator_air_off_label",
+    "condenser_air_in_c": "condenser_air_on_label",
+    "condenser_air_out_c": "condenser_air_off_label",
+    "evaporator_airflow_m3h": "evaporator_airflow_label",
+    "condenser_airflow_m3h": "condenser_airflow_label",
 }
 
 # Which schematic components each finding implicates (coloured by finding severity).
@@ -118,14 +136,22 @@ def _apply_status(element: ET.Element, status: str) -> None:
 
 def format_schematic_value(metric: str, value: Any) -> str:
     if value is None:
-        return ""
+        return "—"
+    if isinstance(value, str):
+        return value
     number = float(value)
     if metric.endswith("_bar_abs"):
         return f"{number:.2f} bar abs"
-    if metric.endswith("_temp_c"):
+    if metric.endswith("_bar_g"):
+        return f"{number:.2f} bar g"
+    if metric.endswith("_c"):
         return f"{number:.1f} °C"
     if metric.endswith("_k"):
         return f"{number:.1f} K"
+    if metric.endswith("_m3h"):
+        return f"{number:.0f} m³/h"
+    if metric.endswith("_w"):
+        return f"{number:.0f} W"
     if metric == "pressure_ratio":
         return f"{number:.2f}:1"
     return f"{number:.2f}"
@@ -140,7 +166,11 @@ def schematic_values_from_diagnostic(
     metrics = (
         diagnostic.metrics if hasattr(diagnostic, "metrics") else diagnostic.get("metrics", {})
     )
+    sample = diagnostic.sample if hasattr(diagnostic, "sample") else diagnostic.get("sample", {})
     values: dict[str, str] = {}
+    for key, element_id in DEFAULT_SAMPLE_ELEMENT_IDS.items():
+        if key in sample:
+            values[element_id] = format_schematic_value(key, sample[key])
     for metric, element_id in ids.items():
         if metric in metrics:
             values[element_id] = format_schematic_value(metric, metrics[metric])

@@ -39,6 +39,8 @@ class RefrigerationSample:
     condenser_air_in_c: float | None = None  # air-on: air entering the condenser coil
     condenser_air_out_c: float | None = None  # air-off: air leaving the condenser coil
     discharge_temp_c: float | None = None
+    evaporator_airflow_m3h: float | None = None  # volumetric air flow through the coil
+    condenser_airflow_m3h: float | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,8 @@ class RefrigerationMetrics:
     evaporator_approach_k: float | None
     condenser_split_k: float | None
     condenser_air_recirculation_k: float | None
+    evaporator_air_capacity_w: float | None
+    condenser_heat_rejection_w: float | None
 
 
 @dataclass(frozen=True)
@@ -158,7 +162,34 @@ METRIC_INFO: dict[str, MetricInfo] = {
         "Condenser air-on − ambient. Above a few K suggests hot discharge air is being drawn "
         "back into the condenser intake.",
     ),
+    "evaporator_air_capacity_w": MetricInfo(
+        "Evaporator capacity (air side, sensible)",
+        "W",
+        "ρ·V̇·cp·(air-on − air-off) from evaporator airflow, with air density at air-on "
+        "temperature. Sensible only: latent (moisture) load is not included, so true capacity "
+        "is higher when the coil is dehumidifying.",
+    ),
+    "condenser_heat_rejection_w": MetricInfo(
+        "Condenser heat rejection (air side)",
+        "W",
+        "ρ·V̇·cp·(air-off − air-on) from condenser airflow, with air density at air-on temperature.",
+    ),
 }
+
+AIR_CP_J_PER_KG_K = 1006.0
+AIR_GAS_CONSTANT_J_PER_KG_K = 287.05
+ATM_PRESSURE_PA = ATM_PRESSURE_BAR * 1e5
+
+
+def air_side_duty_w(
+    airflow_m3h: float | None, air_on_c: float | None, air_off_c: float | None
+) -> float | None:
+    """Sensible air-side heat flow |ρ·V̇·cp·ΔT| in W; density from the air-on temperature."""
+    if airflow_m3h is None or air_on_c is None or air_off_c is None:
+        return None
+    density = ATM_PRESSURE_PA / (AIR_GAS_CONSTANT_J_PER_KG_K * (float(air_on_c) + 273.15))
+    mass_flow = density * float(airflow_m3h) / 3600.0
+    return mass_flow * AIR_CP_J_PER_KG_K * abs(float(air_on_c) - float(air_off_c))
 
 
 @dataclass(frozen=True)
@@ -251,6 +282,12 @@ def compute_refrigeration_metrics(
         evaporator_approach_k=_diff(sample.evaporator_air_out_c, evap_dew),
         condenser_split_k=_diff(cond_dew, sample.condenser_air_in_c),
         condenser_air_recirculation_k=_diff(sample.condenser_air_in_c, sample.ambient_temp_c),
+        evaporator_air_capacity_w=air_side_duty_w(
+            sample.evaporator_airflow_m3h, sample.evaporator_air_in_c, sample.evaporator_air_out_c
+        ),
+        condenser_heat_rejection_w=air_side_duty_w(
+            sample.condenser_airflow_m3h, sample.condenser_air_in_c, sample.condenser_air_out_c
+        ),
     )
 
 

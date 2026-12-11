@@ -10,6 +10,7 @@ from ade_insight.diagnostics.refrigeration import RefrigerationSample
 from ade_insight.diagnostics.run import run_refrigeration_diagnostic
 from ade_insight.diagnostics.schematic import (
     DEFAULT_METRIC_ELEMENT_IDS,
+    DEFAULT_SAMPLE_ELEMENT_IDS,
     DEFAULT_SCHEMATIC_SVG,
     FINDING_COMPONENT_IDS,
     schematic_status_from_findings,
@@ -37,6 +38,7 @@ def _ids(svg_path) -> set[str]:
 def test_default_schematic_has_every_mapped_element():
     ids = _ids(DEFAULT_SCHEMATIC_SVG)
     assert set(DEFAULT_METRIC_ELEMENT_IDS.values()) <= ids
+    assert set(DEFAULT_SAMPLE_ELEMENT_IDS.values()) <= ids
     assert "diagnostic_summary_label" in ids
     assert {c for comps in FINDING_COMPONENT_IDS.values() for c in comps} <= ids
 
@@ -66,6 +68,12 @@ def test_run_writes_summary_and_annotated_schematic(tmp_path):
     by_id = {el.attrib["id"]: el for el in root.iter() if "id" in el.attrib}
     assert by_id["condenser_split_label"].text == f"{summary['metrics']['condenser_split_k']:.1f} K"
     assert by_id["condenser"].attrib["data-status"] == "warning"
+    # Measured readings appear in the callouts, with units
+    assert by_id["suction_pressure_input_label"].text == "2.20 bar g"
+    assert by_id["liquid_line_temp_input_label"].text == "35.0 °C"
+    assert by_id["condenser_air_off_label"].text == "52.0 °C"
+    assert by_id["refrigerant_label"].text == "R452A"
+    assert by_id["evaporator_airflow_label"].text == "—"  # not provided
     assert by_id["diagnostic_summary_label"].text.startswith("WARNING: High condenser air")
 
 

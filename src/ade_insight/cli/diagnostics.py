@@ -31,6 +31,8 @@ def refrigeration(
     condenser_air_in_c: float | None = typer.Option(None, "--condenser-air-in-c"),
     condenser_air_out_c: float | None = typer.Option(None, "--condenser-air-out-c"),
     discharge_temp_c: float | None = typer.Option(None, "--discharge-temp-c"),
+    evaporator_airflow_m3h: float | None = typer.Option(None, "--evaporator-airflow-m3h"),
+    condenser_airflow_m3h: float | None = typer.Option(None, "--condenser-airflow-m3h"),
     refprop_root: str | None = typer.Option(
         None, "--refprop-root", help="REFPROP folder; built-in tables are used if unavailable"
     ),
@@ -51,6 +53,8 @@ def refrigeration(
         condenser_air_in_c=condenser_air_in_c,
         condenser_air_out_c=condenser_air_out_c,
         discharge_temp_c=discharge_temp_c,
+        evaporator_airflow_m3h=evaporator_airflow_m3h,
+        condenser_airflow_m3h=condenser_airflow_m3h,
     )
     thermo = get_thermo_provider(refprop_root)
     result = analyse_refrigeration_sample(sample, thermo)

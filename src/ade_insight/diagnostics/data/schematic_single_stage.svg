@@ -2,127 +2,181 @@
 <!--
   ADE Insight - single-stage vapour-compression schematic.
   Element ids are filled in by ade_insight.diagnostics.schematic:
-    *_label <text> elements receive formatted metric values;
-    component/pipe ids (compressor, condenser, evaporator, expansion_valve, discharge_line,
-    liquid_line, evaporator_feed, suction_line) receive data-status and a status stroke colour.
+    *_input_label, *_air_on_label, *_air_off_label, *_airflow_label, refrigerant_label:
+        measured readings (callouts on the pipes and either side of each coil);
+    other *_label <text> elements: calculated metrics (right-hand column);
+    compressor, condenser, evaporator, expansion_valve, discharge_line, liquid_line,
+    evaporator_feed, suction_line: receive data-status and a status stroke colour.
   Keep ids unchanged when editing the artwork.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560"
      font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
   <rect x="0" y="0" width="1000" height="560" fill="#ffffff"/>
 
-  <!-- Pipes -->
+  <!-- Refrigerant -->
+  <text x="20" y="24" font-size="11" fill="#555">Refrigerant</text>
+  <text id="refrigerant_label" x="20" y="42" font-size="15" font-weight="700" fill="#111">—</text>
+
+  <!-- ============ Refrigerant circuit ============ -->
   <g fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-    <path id="discharge_line" d="M 810 213 V 100 H 690" style="stroke:#2f3b52"/>
-    <path id="liquid_line" d="M 370 100 H 250 V 230" style="stroke:#2f3b52"/>
-    <path id="evaporator_feed" d="M 250 280 V 410 H 370" style="stroke:#2f3b52"/>
-    <path id="suction_line" d="M 690 410 H 810 V 297" style="stroke:#2f3b52"/>
+    <path id="discharge_line" d="M 560 237 V 135 H 420" style="stroke:#2f3b52"/>
+    <path id="liquid_line" d="M 200 135 H 90 V 250" style="stroke:#2f3b52"/>
+    <path id="evaporator_feed" d="M 90 300 V 415 H 200" style="stroke:#2f3b52"/>
+    <path id="suction_line" d="M 420 415 H 560 V 313" style="stroke:#2f3b52"/>
   </g>
-
-  <!-- Flow direction arrows -->
   <g fill="#2f3b52">
-    <polygon points="742,92 742,108 728,100"/>
-    <polygon points="318,92 318,108 304,100"/>
-    <polygon points="242,170 258,170 250,184"/>
-    <polygon points="242,340 258,340 250,354"/>
-    <polygon points="318,402 318,418 332,410"/>
-    <polygon points="742,402 742,418 756,410"/>
-    <polygon points="802,350 818,350 810,336"/>
+    <polygon points="497,127 497,143 483,135"/>
+    <polygon points="157,127 157,143 143,135"/>
+    <polygon points="82,220 98,220 90,234"/>
+    <polygon points="82,355 98,355 90,369"/>
+    <polygon points="143,407 143,423 157,415"/>
+    <polygon points="518,407 518,423 532,415"/>
+    <polygon points="552,365 568,365 560,351"/>
   </g>
 
-  <!-- Condenser -->
-  <path id="condenser" d="M 370 70 H 690 V 130 H 370 Z" style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
+  <!-- Condenser coil -->
+  <path id="condenser" d="M 200 110 H 420 V 160 H 200 Z" style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
   <g stroke="#b8c2d6" stroke-width="1.5">
-    <line x1="400" y1="74" x2="400" y2="126"/><line x1="430" y1="74" x2="430" y2="126"/>
-    <line x1="460" y1="74" x2="460" y2="126"/><line x1="490" y1="74" x2="490" y2="126"/>
-    <line x1="520" y1="74" x2="520" y2="126"/><line x1="550" y1="74" x2="550" y2="126"/>
-    <line x1="580" y1="74" x2="580" y2="126"/><line x1="610" y1="74" x2="610" y2="126"/>
-    <line x1="640" y1="74" x2="640" y2="126"/><line x1="670" y1="74" x2="670" y2="126"/>
+    <line x1="220" y1="114" x2="220" y2="156"/><line x1="240" y1="114" x2="240" y2="156"/>
+    <line x1="260" y1="114" x2="260" y2="156"/><line x1="280" y1="114" x2="280" y2="156"/>
+    <line x1="300" y1="114" x2="300" y2="156"/><line x1="320" y1="114" x2="320" y2="156"/>
+    <line x1="340" y1="114" x2="340" y2="156"/><line x1="360" y1="114" x2="360" y2="156"/>
+    <line x1="380" y1="114" x2="380" y2="156"/><line x1="400" y1="114" x2="400" y2="156"/>
   </g>
-  <text x="530" y="56" text-anchor="middle" font-size="15" font-weight="700" fill="#111">CONDENSER</text>
+  <text x="192" y="100" text-anchor="end" font-size="14" font-weight="700" fill="#111">CONDENSER</text>
 
-  <!-- Evaporator -->
-  <path id="evaporator" d="M 370 380 H 690 V 440 H 370 Z" style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
+  <!-- Evaporator coil -->
+  <path id="evaporator" d="M 200 390 H 420 V 440 H 200 Z" style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
   <g stroke="#b8c2d6" stroke-width="1.5">
-    <line x1="400" y1="384" x2="400" y2="436"/><line x1="430" y1="384" x2="430" y2="436"/>
-    <line x1="460" y1="384" x2="460" y2="436"/><line x1="490" y1="384" x2="490" y2="436"/>
-    <line x1="520" y1="384" x2="520" y2="436"/><line x1="550" y1="384" x2="550" y2="436"/>
-    <line x1="580" y1="384" x2="580" y2="436"/><line x1="610" y1="384" x2="610" y2="436"/>
-    <line x1="640" y1="384" x2="640" y2="436"/><line x1="670" y1="384" x2="670" y2="436"/>
+    <line x1="220" y1="394" x2="220" y2="436"/><line x1="240" y1="394" x2="240" y2="436"/>
+    <line x1="260" y1="394" x2="260" y2="436"/><line x1="280" y1="394" x2="280" y2="436"/>
+    <line x1="300" y1="394" x2="300" y2="436"/><line x1="320" y1="394" x2="320" y2="436"/>
+    <line x1="340" y1="394" x2="340" y2="436"/><line x1="360" y1="394" x2="360" y2="436"/>
+    <line x1="380" y1="394" x2="380" y2="436"/><line x1="400" y1="394" x2="400" y2="436"/>
   </g>
-  <text x="530" y="464" text-anchor="middle" font-size="15" font-weight="700" fill="#111">EVAPORATOR</text>
+  <text x="192" y="466" text-anchor="end" font-size="14" font-weight="700" fill="#111">EVAPORATOR</text>
 
   <!-- Compressor -->
-  <path id="compressor" d="M 768 255 A 42 42 0 1 0 852 255 A 42 42 0 1 0 768 255 Z"
+  <path id="compressor" d="M 522 275 A 38 38 0 1 0 598 275 A 38 38 0 1 0 522 275 Z"
         style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
-  <path d="M 786 236 L 834 246 L 834 264 L 786 274 Z" fill="none" stroke="#2f3b52" stroke-width="2"/>
-  <text x="870" y="260" font-size="15" font-weight="700" fill="#111">COMPRESSOR</text>
+  <path d="M 538 258 L 582 267 L 582 283 L 538 292 Z" fill="none" stroke="#2f3b52" stroke-width="2"/>
+  <text x="606" y="280" font-size="14" font-weight="700" fill="#111">COMPRESSOR</text>
 
   <!-- Expansion device -->
-  <polygon id="expansion_valve" points="232,230 268,230 250,255 268,280 232,280 250,255"
+  <polygon id="expansion_valve" points="72,250 108,250 90,275 108,300 72,300 90,275"
            style="fill:#f4f7fc;stroke:#2f3b52;stroke-width:3"/>
-  <text x="222" y="250" text-anchor="end" font-size="15" font-weight="700" fill="#111">EXPANSION</text>
-  <text x="222" y="268" text-anchor="end" font-size="15" font-weight="700" fill="#111">DEVICE</text>
+  <text x="116" y="270" font-size="14" font-weight="700" fill="#111">EXPANSION</text>
+  <text x="116" y="287" font-size="14" font-weight="700" fill="#111">DEVICE</text>
 
-  <!-- Discharge superheat (beside discharge line) -->
-  <g>
-    <rect x="828" y="120" width="150" height="44" rx="6" fill="#ffffff" stroke="#d7d9e3"/>
-    <text x="838" y="136" font-size="11" fill="#555">Discharge superheat</text>
-    <text id="discharge_superheat_label" x="838" y="156" font-size="15" font-weight="700" fill="#111">—</text>
+  <!-- ============ Air side (blue arrows show air direction through each coil) ============ -->
+  <g stroke="#3d7bd9" stroke-width="2.5">
+    <line x1="310" y1="108" x2="310" y2="90"/>
+    <line x1="310" y1="190" x2="310" y2="172"/>
+    <line x1="310" y1="388" x2="310" y2="370"/>
+    <line x1="310" y1="468" x2="310" y2="452"/>
   </g>
-
-  <!-- Metric grid inside the circuit: rows = condenser / liquid / suction / evaporator -->
-  <g font-size="11" fill="#555">
-    <text x="285" y="143" font-weight="700" fill="#2f3b52">Condenser</text>
-    <text x="285" y="203" font-weight="700" fill="#2f3b52">Liquid line</text>
-    <text x="285" y="263" font-weight="700" fill="#2f3b52">Suction line</text>
-    <text x="285" y="323" font-weight="700" fill="#2f3b52">Evaporator</text>
+  <g fill="#3d7bd9">
+    <polygon points="303,92 317,92 310,81"/>
+    <polygon points="303,174 317,174 310,163"/>
+    <polygon points="303,372 317,372 310,361"/>
+    <polygon points="303,454 317,454 310,443"/>
   </g>
-  <g id="metric_boxes" fill="#ffffff" stroke="#d7d9e3">
-    <rect x="285" y="148" width="150" height="38" rx="6"/>
-    <rect x="445" y="148" width="150" height="38" rx="6"/>
-    <rect x="605" y="148" width="150" height="38" rx="6"/>
-    <rect x="285" y="208" width="150" height="38" rx="6"/>
-    <rect x="445" y="208" width="150" height="38" rx="6"/>
-    <rect x="605" y="208" width="150" height="38" rx="6"/>
-    <rect x="285" y="268" width="150" height="38" rx="6"/>
-    <rect x="445" y="268" width="150" height="38" rx="6"/>
-    <rect x="605" y="268" width="150" height="38" rx="6"/>
-    <rect x="285" y="328" width="150" height="38" rx="6"/>
-    <rect x="445" y="328" width="150" height="38" rx="6"/>
-    <rect x="605" y="328" width="150" height="38" rx="6"/>
+  <g fill="#eef4fd" stroke="#9bbbe9">
+    <rect x="235" y="40" width="150" height="40" rx="6"/>
+    <rect x="235" y="192" width="150" height="40" rx="6"/>
+    <rect x="432" y="40" width="112" height="40" rx="6"/>
+    <rect x="235" y="320" width="150" height="40" rx="6"/>
+    <rect x="235" y="470" width="150" height="40" rx="6"/>
+    <rect x="432" y="470" width="112" height="40" rx="6"/>
   </g>
-  <g font-size="10.5" fill="#555">
-    <text x="293" y="161">Condensing (bubble)</text>
-    <text x="453" y="161">Condenser split</text>
-    <text x="613" y="161">Condenser air ΔT (off−on)</text>
-    <text x="293" y="221">Liquid pressure</text>
-    <text x="453" y="221">Subcooling</text>
-    <text x="613" y="221">Pressure ratio</text>
-    <text x="293" y="281">Suction pressure</text>
-    <text x="453" y="281">Superheat</text>
-    <text x="613" y="281">Temperature lift</text>
-    <text x="293" y="341">Evaporating (dew)</text>
-    <text x="453" y="341">Evaporator TD</text>
-    <text x="613" y="341">Evap air ΔT (on−off)</text>
+  <g font-size="10.5" fill="#2c5aa0">
+    <text x="243" y="54">Condenser air-off</text>
+    <text x="243" y="206">Condenser air-on</text>
+    <text x="440" y="54">Condenser airflow</text>
+    <text x="243" y="334">Evaporator air-off</text>
+    <text x="243" y="484">Evaporator air-on</text>
+    <text x="440" y="484">Evaporator airflow</text>
   </g>
   <g font-size="14" font-weight="700" fill="#111">
-    <text id="condensing_temp_label" x="293" y="179">—</text>
-    <text id="condenser_split_label" x="453" y="179">—</text>
-    <text id="condenser_air_delta_label" x="613" y="179">—</text>
-    <text id="liquid_pressure_label" x="293" y="239">—</text>
-    <text id="subcooling_label" x="453" y="239">—</text>
-    <text id="pressure_ratio_label" x="613" y="239">—</text>
-    <text id="suction_pressure_label" x="293" y="299">—</text>
-    <text id="superheat_label" x="453" y="299">—</text>
-    <text id="temperature_lift_label" x="613" y="299">—</text>
-    <text id="evaporating_temp_label" x="293" y="359">—</text>
-    <text id="evaporator_td_label" x="453" y="359">—</text>
-    <text id="evaporator_air_delta_label" x="613" y="359">—</text>
+    <text id="condenser_air_off_label" x="243" y="72">—</text>
+    <text id="condenser_air_on_label" x="243" y="224">—</text>
+    <text id="condenser_airflow_label" x="440" y="72">—</text>
+    <text id="evaporator_air_off_label" x="243" y="352">—</text>
+    <text id="evaporator_air_on_label" x="243" y="502">—</text>
+    <text id="evaporator_airflow_label" x="440" y="502">—</text>
+  </g>
+
+  <!-- ============ Refrigerant readings (callouts point at the pipe) ============ -->
+  <g stroke="#2f3b52" stroke-width="1.5">
+    <line x1="545" y1="182" x2="556" y2="182"/>
+    <line x1="104" y1="187" x2="94" y2="187"/>
+    <line x1="489" y1="388" x2="489" y2="411"/>
+  </g>
+  <g fill="#2f3b52">
+    <circle cx="560" cy="182" r="4.5"/>
+    <circle cx="90" cy="187" r="4.5"/>
+    <circle cx="489" cy="415" r="4.5"/>
+  </g>
+  <g fill="#ffffff" stroke="#9aa6bd">
+    <rect x="440" y="160" width="105" height="44" rx="6"/>
+    <rect x="104" y="158" width="118" height="58" rx="6"/>
+    <rect x="430" y="330" width="118" height="58" rx="6"/>
+  </g>
+  <g font-size="10.5" fill="#555">
+    <text x="448" y="175">Discharge</text>
+    <text x="112" y="173">Liquid line</text>
+    <text x="438" y="345">Suction line</text>
+  </g>
+  <g font-size="13" font-weight="700" fill="#111">
+    <text id="discharge_temp_input_label" x="448" y="194">—</text>
+    <text id="liquid_pressure_input_label" x="112" y="191">—</text>
+    <text id="liquid_line_temp_input_label" x="112" y="208">—</text>
+    <text id="suction_pressure_input_label" x="438" y="363">—</text>
+    <text id="suction_line_temp_input_label" x="438" y="380">—</text>
+  </g>
+
+  <!-- ============ Calculated metrics column ============ -->
+  <rect x="715" y="20" width="270" height="490" rx="8" fill="#f6f7fb" stroke="#d7d9e3"/>
+  <text x="730" y="46" font-size="13" font-weight="700" fill="#111">Calculated metrics</text>
+  <g stroke="#d7d9e3">
+    <line x1="728" y1="276" x2="972" y2="276"/>
+    <line x1="728" y1="396" x2="972" y2="396"/>
+  </g>
+  <g font-size="11" fill="#555">
+    <text x="730" y="76">Evaporating temp (dew)</text>
+    <text x="730" y="106">Condensing temp (bubble)</text>
+    <text x="730" y="136">Suction superheat</text>
+    <text x="730" y="166">Liquid subcooling</text>
+    <text x="730" y="196">Discharge superheat</text>
+    <text x="730" y="226">Pressure ratio</text>
+    <text x="730" y="256">Temperature lift</text>
+    <text x="730" y="298">Condenser split</text>
+    <text x="730" y="328">Condenser air ΔT (off − on)</text>
+    <text x="730" y="358">Condenser recirculation</text>
+    <text x="730" y="388">Condenser heat rejection</text>
+    <text x="730" y="418">Evaporator TD</text>
+    <text x="730" y="448">Evaporator air ΔT (on − off)</text>
+    <text x="730" y="478">Evaporator capacity (sensible)</text>
+  </g>
+  <g font-size="13" font-weight="700" fill="#111" text-anchor="end">
+    <text id="evaporating_temp_label" x="972" y="76">—</text>
+    <text id="condensing_temp_label" x="972" y="106">—</text>
+    <text id="superheat_label" x="972" y="136">—</text>
+    <text id="subcooling_label" x="972" y="166">—</text>
+    <text id="discharge_superheat_label" x="972" y="196">—</text>
+    <text id="pressure_ratio_label" x="972" y="226">—</text>
+    <text id="temperature_lift_label" x="972" y="256">—</text>
+    <text id="condenser_split_label" x="972" y="298">—</text>
+    <text id="condenser_air_delta_label" x="972" y="328">—</text>
+    <text id="condenser_air_recirculation_label" x="972" y="358">—</text>
+    <text id="condenser_heat_rejection_label" x="972" y="388">—</text>
+    <text id="evaporator_td_label" x="972" y="418">—</text>
+    <text id="evaporator_air_delta_label" x="972" y="448">—</text>
+    <text id="evaporator_air_capacity_label" x="972" y="478">—</text>
   </g>
 
   <!-- Diagnostic summary -->
-  <rect x="20" y="490" width="960" height="50" rx="8" fill="#f6f7fb" stroke="#d7d9e3"/>
-  <text x="36" y="510" font-size="11" fill="#555">Diagnostic summary</text>
-  <text id="diagnostic_summary_label" x="36" y="530" font-size="15" font-weight="700" fill="#111">—</text>
+  <rect x="20" y="518" width="965" height="36" rx="8" fill="#f6f7fb" stroke="#d7d9e3"/>
+  <text x="32" y="541" font-size="11" fill="#555">Diagnostic summary</text>
+  <text id="diagnostic_summary_label" x="150" y="541" font-size="14" font-weight="700" fill="#111">—</text>
 </svg>

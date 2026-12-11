@@ -172,3 +172,25 @@ def test_high_discharge_detail_states_limit_and_margin():
 def test_discharge_rule_skipped_without_discharge_reading():
     r = analyse_refrigeration_sample(_full_sample(discharge_temp_c=None), GlideFakeThermoProvider())
     assert all(f["code"] != "high_discharge_temperature" for f in r.findings)
+
+
+def test_air_side_duty_hand_calculation():
+    from ade_insight.diagnostics.refrigeration import air_side_duty_w
+
+    # 3600 m3/h = 1 m3/s; rho at 20 degC = 101325 / (287.05 * 293.15) = 1.2041 kg/m3
+    # Q = 1.2041 * 1.0 * 1006 * 5 K = 6056.7 W
+    assert air_side_duty_w(3600.0, 20.0, 15.0) == pytest.approx(6056.7, abs=0.5)
+    assert air_side_duty_w(3600.0, 20.0, 25.0) == pytest.approx(6056.7, abs=0.5)  # sign-free
+    assert air_side_duty_w(None, 20.0, 15.0) is None
+
+
+def test_airflow_metrics_from_sample():
+    r = analyse_refrigeration_sample(
+        _full_sample(evaporator_airflow_m3h=850.0, condenser_airflow_m3h=1400.0),
+        GlideFakeThermoProvider(),
+    )
+    m = r.metrics
+    # evap: rho(-2 degC) = 1.3018; 1.3018 * 850/3600 * 1006 * 4 K = 1236.9 W
+    assert m["evaporator_air_capacity_w"] == pytest.approx(1236.9, abs=0.5)
+    # cond: rho(32 degC) = 1.1568; 1.1568 * 1400/3600 * 1006 * 8 K = 3620.4 W
+    assert m["condenser_heat_rejection_w"] == pytest.approx(3620.4, abs=0.5)

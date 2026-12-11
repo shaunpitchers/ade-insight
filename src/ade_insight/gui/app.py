@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -456,13 +457,18 @@ class MainWindow(QMainWindow):
         # Layout
         root = QWidget()
         self.setCentralWidget(root)
-        main = QHBoxLayout(root)
+        root_layout = QVBoxLayout(root)
+        root_layout.addWidget(brand_box)  # header spans the full width
 
-        # Inputs scroll so the form never forces the window taller than the screen;
-        # the action buttons stay pinned below the scroll area.
-        left_panel = QVBoxLayout()
-        main.addLayout(left_panel, 1)
-        left_panel.addWidget(brand_box)
+        # Inputs | results in a draggable splitter. Inputs scroll so the form never forces
+        # the window taller than the screen; the action buttons stay pinned below.
+        self.main_splitter = QSplitter(Qt.Horizontal)
+        self.main_splitter.setChildrenCollapsible(False)
+        root_layout.addWidget(self.main_splitter, 1)
+        left_container = QWidget()
+        left_panel = QVBoxLayout(left_container)
+        left_panel.setContentsMargins(0, 0, 0, 0)
+        self.main_splitter.addWidget(left_container)
         left_widget = QWidget()
         left = QVBoxLayout(left_widget)
         left.setContentsMargins(0, 0, 4, 0)
@@ -536,7 +542,10 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(btn_exit)
         left_panel.addLayout(btn_row)
 
-        main.addWidget(self.tabs, 2)
+        self.main_splitter.addWidget(self.tabs)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setSizes([440, 840])
         self._on_analysis_mode_changed()
 
     def _on_analysis_mode_changed(self) -> None:

@@ -63,6 +63,20 @@ _AIR_TEMPS = [
     ("condenser_air_in_c", "Condenser air-on", False, "Air entering the condenser coil."),
     ("condenser_air_out_c", "Condenser air-off", False, "Air leaving the condenser coil."),
 ]
+_AIRFLOWS = [
+    (
+        "evaporator_airflow_m3h",
+        "Evaporator airflow",
+        False,
+        "Volumetric air flow through the evaporator coil. With air-on/off gives sensible capacity.",
+    ),
+    (
+        "condenser_airflow_m3h",
+        "Condenser airflow",
+        False,
+        "Volumetric air flow through the condenser coil. With air-on/off gives heat rejection.",
+    ),
+]
 
 
 def format_metric(key: str, value: float | None) -> str:
@@ -111,6 +125,7 @@ class DiagnosticsInputs(QWidget):
         layout.addWidget(self._group("Pressures (bar g)", _PRESSURES))
         layout.addWidget(self._group("Refrigerant line temperatures (°C)", _LINE_TEMPS))
         layout.addWidget(self._group("Air temperatures (°C)", _AIR_TEMPS))
+        layout.addWidget(self._group("Airflow (m³/h)", _AIRFLOWS, bottom=0.0, top=1e6))
         layout.addStretch(1)
 
     def _with_browse(self, edit: QLineEdit, handler: Callable[[], None]) -> QHBoxLayout:
@@ -121,10 +136,17 @@ class DiagnosticsInputs(QWidget):
         row.addWidget(btn)
         return row
 
-    def _group(self, title: str, spec: list[tuple[str, str, bool, str]]) -> QGroupBox:
+    def _group(
+        self,
+        title: str,
+        spec: list[tuple[str, str, bool, str]],
+        *,
+        bottom: float = -200.0,
+        top: float = 500.0,
+    ) -> QGroupBox:
         box = QGroupBox(title)
         form = QFormLayout(box)
-        validator = QDoubleValidator(-200.0, 500.0, 3, self)
+        validator = QDoubleValidator(bottom, top, 3, self)
         validator.setLocale(QLocale.c())  # always accept "." as the decimal separator
         for key, label, required, tip in spec:
             edit = QLineEdit()
@@ -165,7 +187,7 @@ class DiagnosticsInputs(QWidget):
             raise ValueError("Refrigerant is required.")
         values = {
             key: self._value(key, required)
-            for key, _label, required, _tip in (*_PRESSURES, *_LINE_TEMPS, *_AIR_TEMPS)
+            for key, _label, required, _tip in (*_PRESSURES, *_LINE_TEMPS, *_AIR_TEMPS, *_AIRFLOWS)
         }
         return RefrigerationSample(refrigerant=refrigerant, **values)
 
