@@ -250,7 +250,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("ADE Insight — BS EN 22041")
-        self.resize(1400, 900)
+        self.resize(1280, 800)
 
         # State
         self._last_run_dir: Path | None = None
@@ -291,8 +291,8 @@ class MainWindow(QMainWindow):
             "Class auto-selected from mean food temperature: freezer if < -5°C, else fridge.\n"
             "SAEC = M·V + N (M/N depend on class). EEI = 100·AEC/SAEC."
         )
-        self.product_hint.setWordWrap(True)
-        self.product_hint.setStyleSheet("color:#555; font-size:10pt;")
+        # No word wrap: wrapped labels in a QFormLayout over-reserve height (blank gap).
+        self.product_hint.setStyleSheet("color:#555; font-size:9pt;")
 
         # Settings
         self.resample_seconds = QSpinBox()
@@ -451,9 +451,19 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         main = QHBoxLayout(root)
 
-        left = QVBoxLayout()
-        main.addLayout(left, 1)
-        left.addWidget(brand_box)
+        # Inputs scroll so the form never forces the window taller than the screen;
+        # the action buttons stay pinned below the scroll area.
+        left_panel = QVBoxLayout()
+        main.addLayout(left_panel, 1)
+        left_panel.addWidget(brand_box)
+        left_widget = QWidget()
+        left = QVBoxLayout(left_widget)
+        left.setContentsMargins(0, 0, 4, 0)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll.setWidget(left_widget)
+        left_panel.addWidget(left_scroll, 1)
 
         file_box = QGroupBox("Inputs")
         file_form = QFormLayout(file_box)
@@ -499,12 +509,13 @@ class MainWindow(QMainWindow):
         col_btn_row.addWidget(btn_load_cols)
         col_form.addRow(col_btn_row)
         left.addWidget(col_box)
+        left.addStretch(1)
 
         btn_row = QHBoxLayout()
         btn_row.addWidget(btn_run)
         btn_row.addWidget(btn_open)
         btn_row.addWidget(btn_exit)
-        left.addLayout(btn_row)
+        left_panel.addLayout(btn_row)
 
         main.addWidget(self.tabs, 2)
         self._on_analysis_mode_changed()
@@ -613,7 +624,10 @@ class MainWindow(QMainWindow):
     def _apply_stylesheet(self) -> None:
         qss_path = gui_resource_path("style.qss")
         if qss_path.exists():
-            self.setStyleSheet(qss_path.read_text(encoding="utf-8"))
+            # QSS url() paths resolve against the CWD, so substitute the absolute assets dir.
+            assets = gui_resource_path("assets").as_posix()
+            qss = qss_path.read_text(encoding="utf-8").replace("@ASSETS@", assets)
+            self.setStyleSheet(qss)
 
     def _try_load_logo(self) -> None:
         candidate = gui_resource_path("assets", "adande_logo.png")
