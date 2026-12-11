@@ -4,10 +4,11 @@ import datetime as dt
 import html
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import QLocale, Qt
-from PySide6.QtGui import QDoubleValidator, QGuiApplication
+from PySide6.QtGui import QDoubleValidator
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -697,29 +698,27 @@ class DiagnosticsPanel:
         self._log = log or (lambda _s: None)
         self._on_plots = on_plots or (lambda _p: None)
 
-    def run(
-        self,
-        out_root: Path,
-        parent: QWidget | None = None,
-        *,
-        calibration: CalibrationSet | None = None,
-    ) -> Path | None:
-        """Validate, analyse and display. Returns the output folder, or None on error."""
+    def prepare_job(
+        self, out_root: Path, *, calibration: CalibrationSet | None = None
+    ) -> Callable[[Callable[[float | None, str], None]], Any]:
+        """Read and validate the inputs on the UI thread (raises ValueError), and return a
+        job that runs the analysis without touching widgets."""
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = out_root / stamp / "diagnostics"
-        files = self.inputs.mode() == SOURCE_FILES
-        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            schematic = self.inputs.schematic_path()
-            if not schematic.is_file():
-                raise ValueError(f"Schematic SVG not found: {schematic}")
-            thresholds = THRESHOLD_PRESETS[self.inputs.preset.currentText()]
-            refprop = self.inputs.refprop_root.text().strip() or None
-            if files:
-                kwargs = self.inputs.file_inputs()
-                self._log(f"Diagnosing test files: {kwargs['power_path'].name}, ...")
+        schematic = self.inputs.schematic_path()
+        if not schematic.is_file():
+            raise ValueError(f"Schematic SVG not found: {schematic}")
+        thresholds = THRESHOLD_PRESETS[self.inputs.preset.currentText()]
+        refprop = self.inputs.refprop_root.text().strip() or None
+
+        if self.inputs.mode() == SOURCE_FILES:
+            kwargs = self.inputs.file_inputs()
+            self._log(f"Diagnosing test files: {kwargs['power_path'].name}, ...")
+
+            def job(report: Callable[[float | None, str], None]) -> Any:
+                report(None, "Loading logs and analysing")
                 thermo = get_thermo_provider(refprop) if kwargs["pressure_path"] else None
-                out = run_system_diagnostic(
+                return run_system_diagnostic(
                     **kwargs,
                     thermo=thermo,
                     thresholds=thresholds,
@@ -727,21 +726,25 @@ class DiagnosticsPanel:
                     schematic_svg=schematic,
                     probe_calibration=calibration,
                 )
-            else:
-                out = run_refrigeration_diagnostic(
-                    self.inputs.sample(),
-                    get_thermo_provider(refprop),
-                    out_dir=out_dir,
-                    thresholds=thresholds,
-                    schematic_svg=schematic,
-                )
-        except (ValueError, OSError, RuntimeError, KeyError) as e:
-            QGuiApplication.restoreOverrideCursor()
-            self._log(f"Diagnostics ERROR: {e}")
-            QMessageBox.critical(parent, "Diagnostics", str(e))
-            return None
-        QGuiApplication.restoreOverrideCursor()
 
+            return job
+
+        sample = self.inputs.sample()
+
+        def manual_job(report: Callable[[float | None, str], None]) -> Any:
+            report(None, "Analysing readings")
+            return run_refrigeration_diagnostic(
+                sample,
+                get_thermo_provider(refprop),
+                out_dir=out_dir,
+                thresholds=thresholds,
+                schematic_svg=schematic,
+            )
+
+        return manual_job
+
+    def show_result(self, out: Any) -> Path:
+        """Display a finished diagnostic (UI thread). Returns the output folder."""
         if isinstance(out, SystemRunOutput):
             self.results.show_system_output(out)
             self._on_plots(list(out.plots.items()))
@@ -752,3 +755,19 @@ class DiagnosticsPanel:
             self._on_plots([])
         self._log(f"Diagnostics written to {out.summary_path.parent}")
         return out.summary_path.parent
+
+    def run(
+        self,
+        out_root: Path,
+        parent: QWidget | None = None,
+        *,
+        calibration: CalibrationSet | None = None,
+    ) -> Path | None:
+        """Synchronous validate, analyse and display. Returns the output folder, or None."""
+        try:
+            out = self.prepare_job(out_root, calibration=calibration)(lambda *_: None)
+        except (ValueError, OSError, RuntimeError, KeyError) as e:
+            self._log(f"Diagnostics ERROR: {e}")
+            QMessageBox.critical(parent, "Diagnostics", str(e))
+            return None
+        return self.show_result(out)

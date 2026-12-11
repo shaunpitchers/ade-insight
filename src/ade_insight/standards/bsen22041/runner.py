@@ -4,6 +4,7 @@ import csv
 import datetime as dt
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -191,7 +192,14 @@ def run_bsen22041(
     stamp: str | None = None,
     product_name: str | None = None,
     probe_calibration: CalibrationSet | None = None,
+    progress: Callable[[float, str], None] | None = None,
 ) -> Bsen22041RunResult:
+    """`progress(fraction, stage)` is called as each stage starts (for a GUI progress bar)."""
+
+    def step(fraction: float, stage: str) -> None:
+        if progress is not None:
+            progress(fraction, stage)
+
     stamp = stamp or dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = out_dir / stamp
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -200,6 +208,7 @@ def run_bsen22041(
 
     warnings: list[str] = []
 
+    step(0.02, "Reading temperature file")
     # Parse temp (Excel days, numeric UTC)
     temp_df, temp_rep = parse_temp_rh_csv(
         temp_file,
@@ -212,6 +221,7 @@ def run_bsen22041(
     temp_df, cal_report = apply_calibration(temp_df, probe_calibration)
     warnings.extend(cal_report.warnings)
 
+    step(0.15, "Reading power file")
     # Parse power (local clock)
     power_df = parse_power_txt_si(power_file, tz=tz)
 
@@ -221,6 +231,7 @@ def run_bsen22041(
     temp_dt_med = temp_dt.median().total_seconds() if len(temp_dt) else float("nan")
     power_dt_med = power_dt.median().total_seconds() if len(power_dt) else float("nan")
 
+    step(0.4, "Aligning test windows")
     # Align
     temp_w, power_w, qc = align_bsen22041_by_test_start(
         temp_df,
@@ -262,6 +273,7 @@ def run_bsen22041(
                 f"Power window {wname} missing={miss * 100:.2f}% (limit {coverage_max_missing_percent:.2f}%)"
             )
 
+    step(0.55, "Energy results and electrical plots")
     # Power results + plots
     p_last = power_w.get("test_last_24h")
     if p_last is None:
@@ -285,6 +297,7 @@ def run_bsen22041(
     power_plot = plot_power(p_last, results_dir, prefix="test_last_24h")
     vc_paths = plot_voltage_current(p_last, results_dir, prefix="test_last_24h")
 
+    step(0.68, "Temperature plots and statistics")
     # Temp plots + stats
     t_stable = temp_w.get("stable_24h")
     t_last = temp_w.get("test_last_24h")
@@ -317,6 +330,7 @@ def run_bsen22041(
     else:
         warnings.append("Could not detect foodstuff columns '1'..'8' in aligned temp data.")
 
+    step(0.82, "Ambient gradient")
     # Ambient plot + gradient
     ta, g, c, rh = _detect_ambient_columns(
         t_test48,
@@ -366,6 +380,7 @@ def run_bsen22041(
         "test_last_24h": _temp_summary(t_last, food_cols),
     }
 
+    step(0.92, "Classification and energy label")
     # ---------------------------
     # Classification: climate class + food class + designation
     # ---------------------------
@@ -529,6 +544,7 @@ def run_bsen22041(
         else None,
     }
 
+    step(0.98, "Writing summary")
     summary_path = results_dir / "summary.json"
     summary_path.write_text(json.dumps({**summary, "plots": plots}, indent=2), encoding="utf-8")
 

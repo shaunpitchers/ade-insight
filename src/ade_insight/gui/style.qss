@@ -96,6 +96,7 @@ QPushButton {
 
 QPushButton:hover { background: #295fd1; }
 QPushButton:pressed { background: #234fb0; }
+QPushButton:disabled { background: #b9c3d6; color: #eef1f7; }
 
 QPushButton#secondary {
   background: #eef1f7;
@@ -157,3 +158,12 @@ QScrollArea {
   border: 0px;
   background: transparent;
 }
+
+QProgressBar {
+    border: 1px solid #c9d1e0;
+    border-radius: 4px;
+    background: #ffffff;
+    text-align: center;
+    height: 16px;
+}
+QProgressBar::chunk { background: #3070f0; border-radius: 3px; }

@@ -9,6 +9,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import matplotlib
+
+# Analysis plots are rendered to files from a worker thread: keep pyplot off the Qt backend.
+matplotlib.use("Agg")
 import matplotlib.image as mpimg
 import pandas as pd
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
@@ -51,6 +55,7 @@ from ade_insight.core.probe_calibration import format_calibration_lines
 from ade_insight.core.products import PRODUCTS
 from ade_insight.gui.diagnostics_panel import DiagnosticsPanel
 from ade_insight.gui.probe_calibration import ProbeCalibrationBox
+from ade_insight.gui.worker import JobRunner, RunStatus
 
 # parsing temp only for "load columns" helper
 from ade_insight.io.temp_csv import parse_temp_rh_csv
@@ -341,6 +346,7 @@ class MainWindow(QMainWindow):
         btn_out = QPushButton("Browse…")
         btn_load_cols = QPushButton("Load columns")
         btn_run = QPushButton("Run")
+        self.btn_run = btn_run
         btn_open = QPushButton("Open output folder")
         btn_exit = QPushButton("Exit")
         self.btn_diagnose = QPushButton("Diagnose this test")
@@ -474,6 +480,13 @@ class MainWindow(QMainWindow):
         # Layout
         root = QWidget()
         self.setCentralWidget(root)
+        self.jobs = JobRunner(self)
+        self.run_status = RunStatus()
+        self.statusBar().addWidget(self.run_status, 1)
+        self.jobs.started.connect(self._on_job_started)
+        self.jobs.progress.connect(self.run_status.update_progress)
+        self.jobs.progress.connect(lambda _f, stage: self.log_line(f"- {stage}"))
+        self.jobs.failed.connect(self._on_job_failed)
         root_layout = QVBoxLayout(root)
         root_layout.addWidget(brand_box)  # header spans the full width
 
@@ -1224,12 +1237,18 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Probe calibration", str(e))
             return
 
+        if self.jobs.is_running():
+            return
+
         if mode == "diagnostics":
-            run_dir = self.diagnostics.run(
-                Path(out_dir or "out/gui"), parent=self, calibration=calibration
-            )
-            if run_dir is not None:
-                self._last_run_dir = run_dir
+            try:
+                job = self.diagnostics.prepare_job(
+                    Path(out_dir or "out/gui"), calibration=calibration
+                )
+            except (ValueError, OSError, KeyError) as e:
+                QMessageBox.critical(self, "Diagnostics", str(e))
+                return
+            self._start_job("Diagnostics", job, self._on_diagnostics_done)
             return
 
         if mode in {"bsen22041", "temperature"} and (not temp or not Path(temp).exists()):
@@ -1271,51 +1290,92 @@ class MainWindow(QMainWindow):
             "rh_col": self.combo_rh.currentData() or None,
         }
 
-        try:
+        cal = calibration
+        resample = int(self.resample_seconds.value())
+        threshold = float(self.compressor_threshold.value())
+        product_name = None
+        sel = self.product_combo.currentText().strip()
+        if sel and sel != "(None)":
+            product_name = sel
+        bsen_kwargs: dict[str, Any] = dict(
+            temp_file=Path(temp),
+            power_file=Path(power),
+            test_start=test_start,
+            out_dir=Path(out_dir),
+            tz=tz,
+            resample_seconds=resample,
+            compressor_on_threshold_w=threshold,
+            coverage_max_missing_percent=float(self.coverage_max_missing_percent.value()),
+            probe_distance_m=float(self.probe_distance_m.value()),
+            product_name=product_name,
+            probe_calibration=cal,
+            **overrides,
+        )
+
+        def job(report: Callable[[float | None, str], None]) -> Any:
             if mode == "temperature":
-                self.log_line("Running standalone temperature analysis…")
-                result = analyse_temperature(
+                report(None, "Temperature analysis")
+                return analyse_temperature(
                     temp_file=Path(temp),
                     out_dir=Path(out_dir),
                     tz=tz,
                     time_base="excel_days",
                     ambient_temp_col=overrides["ta_col"],
                     ambient_rh_col=overrides["rh_col"],
-                    probe_calibration=calibration,
+                    probe_calibration=cal,
                 )
-            elif mode == "electrical":
-                self.log_line("Running standalone electrical analysis…")
-                result = analyse_electrical(
+            if mode == "electrical":
+                report(None, "Electrical analysis")
+                return analyse_electrical(
                     power_file=Path(power),
                     out_dir=Path(out_dir),
                     tz=tz,
-                    resample_seconds=int(self.resample_seconds.value()),
-                    compressor_on_threshold_w=float(self.compressor_threshold.value()),
+                    resample_seconds=resample,
+                    compressor_on_threshold_w=threshold,
                 )
-            else:
-                self.log_line("Running BS EN 22041 pipeline…")
+            return run_bsen22041(**bsen_kwargs, progress=report)
 
-                product_name = None
-                sel = self.product_combo.currentText().strip()
-                if sel and sel != "(None)":
-                    product_name = sel
+        title = {"temperature": "Temperature analysis", "electrical": "Electrical analysis"}
+        self._start_job(title.get(mode, "BS EN 22041"), job, self._on_run_done)
 
-                kwargs: dict[str, Any] = dict(
-                    temp_file=Path(temp),
-                    power_file=Path(power),
-                    test_start=test_start,
-                    out_dir=Path(out_dir),
-                    tz=tz,
-                    resample_seconds=int(self.resample_seconds.value()),
-                    compressor_on_threshold_w=float(self.compressor_threshold.value()),
-                    coverage_max_missing_percent=float(self.coverage_max_missing_percent.value()),
-                    probe_distance_m=float(self.probe_distance_m.value()),
-                    product_name=product_name,
-                    probe_calibration=calibration,
-                    **overrides,
-                )
+    def _start_job(self, title: str, job: Any, on_done: Callable[[Any], None]) -> None:
+        def done(result: Any) -> None:
+            self.jobs.finished.disconnect(done)
+            on_done(result)
 
-                result = run_bsen22041(**kwargs)
+        self.jobs.finished.connect(done)
+        if not self.jobs.start(title, job):
+            self.jobs.finished.disconnect(done)
+
+    def _on_job_started(self, title: str) -> None:
+        self.btn_run.setEnabled(False)
+        self.btn_diagnose.setEnabled(False)
+        self.run_status.begin(title)
+        self.log_line(f"{title}: started")
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+
+    def _job_ended(self, message: str) -> None:
+        QApplication.restoreOverrideCursor()
+        self.btn_run.setEnabled(True)
+        self.btn_diagnose.setEnabled(True)
+        self.run_status.end(message)
+
+    def _on_job_failed(self, message: str, tb: str) -> None:
+        self._job_ended("Run failed")
+        self.log_line(f"ERROR: {message}")
+        if tb:
+            self.log_line(tb.rstrip())
+        self.summary_text.setPlainText(f"Run failed:\n{message}")
+        self.tabs.setCurrentWidget(self.log)
+        QMessageBox.critical(self, "Run failed", message)
+
+    def _on_diagnostics_done(self, out: Any) -> None:
+        run_dir = self.diagnostics.show_result(out)
+        self._last_run_dir = run_dir
+        self._job_ended(f"Diagnostics finished: {run_dir}")
+
+    def _on_run_done(self, result: Any) -> None:
+        try:
             run_dir = Path(result.run_dir)
             self._last_run_dir = run_dir
 
@@ -1369,11 +1429,10 @@ class MainWindow(QMainWindow):
             self._refresh_temp_stats_table()
 
             self.tabs.setCurrentWidget(self.summary_text)
-            QMessageBox.information(self, "Run finished", "Run finished successfully.")
         except Exception as e:  # noqa: BLE001 - top-level UI handler reports the error
-            QMessageBox.critical(self, "Error", f"Run failed:\n{e}")
-            self.log_line(f"ERROR: {e}")
-            self.tabs.setCurrentWidget(self.log)
+            self._on_job_failed(f"Could not display results: {e}", "")
+            return
+        self._job_ended(f"Finished: {run_dir}")
 
 
 def main() -> None:
