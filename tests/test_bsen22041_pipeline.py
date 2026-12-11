@@ -231,18 +231,17 @@ def test_align_reports_missing_power_before_logger_start():
     assert qc.power_missing_frac["test_last_24h"] == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known bug: a test start that is not on the resample grid (e.g. 14:00:05 with 10 s) "
-    "makes every aligned window all-NaN, because resample bins are anchored at midnight "
-    "while the reindex grid starts at test_start.",
-)
 def test_align_off_grid_test_start():
-    temp, power = _synthetic_logs("2026-01-01 00:00:00")
-    _, _, qc = align_bsen22041_by_test_start(
+    # A test start that is not a multiple of resample_seconds past midnight must still align.
+    temp, power = _synthetic_logs("2026-01-01 00:00:00", hours=73)
+    _, power_w, qc = align_bsen22041_by_test_start(
         temp, power, test_start_time="2026-01-02 00:00:05", tz=TZ, resample_seconds=10
     )
-    assert qc.power_missing_frac["test_last_24h"] < 0.01
+    assert all(v == 0.0 for v in qc.temp_missing_frac.values())
+    assert all(v == 0.0 for v in qc.power_missing_frac.values())
+    last = power_w["test_last_24h"]
+    assert last["time"].iloc[0] == pd.Timestamp("2026-01-03 00:00:05", tz=TZ)
+    assert last["power_W"].eq(100.0).all()
 
 
 # ---------------------------------------------------------------------------

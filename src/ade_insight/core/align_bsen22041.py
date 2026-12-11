@@ -64,7 +64,12 @@ def _clip(df: pd.DataFrame, w: Window, time_col: str = "time") -> pd.DataFrame:
 
 
 def _resample_to_grid(
-    df: pd.DataFrame, *, freq: str, how: str = "mean", time_col: str = "time"
+    df: pd.DataFrame,
+    *,
+    freq: str,
+    how: str = "mean",
+    time_col: str = "time",
+    origin: pd.Timestamp | str = "start_day",
 ) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame({time_col: []})
@@ -76,9 +81,9 @@ def _resample_to_grid(
     out = out[numeric_cols]
 
     if how == "mean":
-        rs = out.resample(freq).mean()
+        rs = out.resample(freq, origin=origin).mean()
     elif how == "nearest":
-        rs = out.resample(freq).nearest()
+        rs = out.resample(freq, origin=origin).nearest()
     else:
         raise ValueError(f"Unsupported resample method: {how}")
 
@@ -185,8 +190,14 @@ def align_bsen22041_by_test_start(
         t_clip = _clip(temp_df, w, "time")
         p_clip = _clip(power_df, w, "time")
 
-        t_rs = _resample_to_grid(t_clip, freq=freq, how=temp_resample, time_col="time")
-        p_rs = _resample_to_grid(p_clip, freq=freq, how=power_resample, time_col="time")
+        # Anchor bins at the window start so they line up with the reindex grid even when
+        # the test start is not a multiple of the resample interval past midnight.
+        t_rs = _resample_to_grid(
+            t_clip, freq=freq, how=temp_resample, time_col="time", origin=w.start
+        )
+        p_rs = _resample_to_grid(
+            p_clip, freq=freq, how=power_resample, time_col="time", origin=w.start
+        )
 
         t_al = _reindex_to_grid(t_rs, grid, time_col="time")
         p_al = _reindex_to_grid(p_rs, grid, time_col="time")
