@@ -165,7 +165,7 @@ def report_checklist(spec: ReportSpec) -> list[CheckItem]:
         items.append(
             CheckItem(
                 CHECK,
-                "Test room set-up uses the usual values (ADE-7268-A). Check the distances, air "
+                "Test room set-up uses the usual values (same in every chamber). Check the air "
                 "speeds and lux reading (Test room…).",
             )
         )

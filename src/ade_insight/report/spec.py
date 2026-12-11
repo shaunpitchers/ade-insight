@@ -56,7 +56,7 @@ DEFAULT_SETTINGS: dict[str, dict[str, str]] = {
         "hysteresis_c": "2",
     },
 }
-DEFAULT_TEST_NOTE: dict[str, str] = {"freezer": "ASHRAE 72:2018", "fridge": ""}
+DEFAULT_TEST_NOTE: dict[str, str] = {"freezer": "", "fridge": ""}  # ISO 22041 only
 ROOM_DEFAULTS: dict[str, str] = {
     "supply_wall_mm": "2395",
     "front_wall_mm": "1255",
@@ -114,7 +114,7 @@ class ReportTest:
     run_dir: str = ""  # a BS EN 22041 run folder (contains results/summary.json)
     settings_original: dict[str, str] = field(default_factory=dict)
     settings_test: dict[str, str] = field(default_factory=dict)
-    test_settings_note: str = ""  # e.g. "ASHRAE 72:2018" under the Test settings heading
+    test_settings_note: str = ""  # optional text under the "Test settings" heading
     room: dict[str, str] = field(default_factory=dict)  # legacy: now ReportSpec.room
     # Overrides when the run's own classification is not what the report should state
     # (e.g. ambient just outside the climate-class tolerance): "CC4", "L1", ...

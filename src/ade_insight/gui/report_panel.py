@@ -105,7 +105,7 @@ class TestSettingsDialog(QDialog):
         self.settings.setFixedHeight(32 + 30 * len(SETTINGS_ROWS))
         self._fill(test.settings_original, test.settings_test)
         self.note = QLineEdit(test.test_settings_note)
-        self.note.setPlaceholderText("optional, e.g. ASHRAE 72:2018")
+        self.note.setPlaceholderText("optional, printed under the Test settings heading")
         self.note.setToolTip("Printed under the 'Test settings' column heading.")
         self.food = QLineEdit(test.food_class)
         self.food.setPlaceholderText("leave blank: from the run (e.g. M1)")
@@ -167,8 +167,8 @@ class RoomDialog(QDialog):
         self.resize(520, 520)
         intro = QLabel(
             "Where the cabinet stood in the test room, the air speed around it and the light "
-            "level. Pre-filled from ADE-7268-A; measure and change anything that was different "
-            "for these tests. Printed once, under the first test."
+            "level. All chambers share the same layout, so the distances rarely change; check "
+            "the air speeds and lux reading for these tests. Printed once, under the first test."
         )
         intro.setWordWrap(True)
         intro.setObjectName("hint")

@@ -490,6 +490,7 @@ def test_report_with_pending_points(runs, tmp_path):
     # settings tables are printed for pending points too, from the template values
     settings = [t for t in tables if t[0][0] == "Setting"]
     assert len(settings) == 4 and settings[1][1][2] == "3"
+    assert all(t[0][3] == "Test settings." for t in settings)  # no other standard named
     spec_t = next(t for t in tables if t[0][0].startswith("Manufacturer"))
     assert {r[0].strip(): r[1] for r in spec_t}["Type"].startswith("Refrigerator and freezer")
 
