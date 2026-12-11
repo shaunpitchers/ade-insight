@@ -6,18 +6,35 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ProductSpec:
+    """Product data. width/depth/height are the overall EXTERNAL dimensions at installation;
+    the internal_* fields are the drawer (storage) dimensions, None where not yet known."""
+
     name: str
     width_mm: int
     depth_mm: int
     height_mm: int
     net_volume_l: float  # litres
+    internal_width_mm: int | None = None
+    internal_depth_mm: int | None = None
+    internal_height_mm: int | None = None
+    drawers: int | None = None
 
 
 # Your products
 PRODUCTS: dict[str, ProductSpec] = {
     "VCS": ProductSpec("VCS", width_mm=1100, depth_mm=700, height_mm=397, net_volume_l=86.0),
     "VCR": ProductSpec("VCR", width_mm=880, depth_mm=885, height_mm=397, net_volume_l=86.0),
-    "VCC": ProductSpec("VCC", width_mm=450, depth_mm=800, height_mm=890, net_volume_l=69.0),
+    "VCC": ProductSpec(
+        "VCC",
+        width_mm=450,
+        depth_mm=800,
+        height_mm=890,
+        net_volume_l=69.0,
+        internal_width_mm=330,
+        internal_depth_mm=585,
+        internal_height_mm=380,
+        drawers=1,
+    ),
     "VLS": ProductSpec("VLS", width_mm=1100, depth_mm=700, height_mm=349, net_volume_l=65.0),
 }
 

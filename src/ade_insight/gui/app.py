@@ -72,6 +72,7 @@ from ade_insight.gui.project import (
     set_widget_value,
     write_project,
 )
+from ade_insight.gui.report_panel import ReportInputs, ReportResults, report_job
 from ade_insight.gui.summary_cards import SummaryCards
 from ade_insight.gui.worker import JobRunner, RunStatus
 
@@ -79,6 +80,7 @@ from ade_insight.gui.worker import JobRunner, RunStatus
 from ade_insight.io.temp_csv import parse_temp_rh_csv
 
 # runner
+from ade_insight.report.spec import ReportSpec, save_report_spec
 from ade_insight.standards.bsen22041.runner import run_bsen22041
 
 
@@ -301,6 +303,7 @@ class MainWindow(QMainWindow):
         self.analysis_mode.addItem("Temperature only", "temperature")
         self.analysis_mode.addItem("Electrical only", "electrical")
         self.analysis_mode.addItem("Refrigeration diagnostics", "diagnostics")
+        self.analysis_mode.addItem("Product test report", "report")
         self.analysis_mode.currentIndexChanged.connect(self._on_analysis_mode_changed)
 
         # If user types in test start, don’t overwrite it again
@@ -541,6 +544,9 @@ class MainWindow(QMainWindow):
         self.diagnostics.results.add_tab(self.diag_plots, "Plots")
         self.probe_cal = ProbeCalibrationBox(self._probe_columns)
         self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
+        self.report_inputs = ReportInputs()
+        self.report_results = ReportResults()
+        self.tabs.insertTab(0, self.report_results, "Report")
 
         # ---- Step pages (left) ----
         file_box = QGroupBox("Test files")
@@ -581,6 +587,7 @@ class MainWindow(QMainWindow):
         self.left_stack = QStackedWidget()  # Test step: standard form | diagnostics form
         self.left_stack.addWidget(self._scroll(test_page))
         self.left_stack.addWidget(diag_scroll)
+        self.left_stack.addWidget(self._scroll(self.report_inputs))
 
         cal_page = QWidget()
         cal_layout = QVBoxLayout(cal_page)
@@ -693,6 +700,7 @@ class MainWindow(QMainWindow):
             edit.textChanged.connect(self._update_steps)
         self.probe_cal.chamber.currentTextChanged.connect(self._update_steps)
         self.probe_cal.changed.connect(self._update_steps)
+        self.report_inputs.changed.connect(self._update_steps)
         self.setAcceptDrops(True)
         self._project_path: Path | None = None
         self._on_analysis_mode_changed()
@@ -703,20 +711,28 @@ class MainWindow(QMainWindow):
         is_temp = mode == "temperature"
         is_electrical = mode == "electrical"
         is_diag = mode == "diagnostics"
+        is_report = mode == "report"
 
-        self.left_stack.setCurrentIndex(1 if is_diag else 0)
+        self.left_stack.setCurrentIndex(2 if is_report else 1 if is_diag else 0)
         self.btn_diagnose.setVisible(is_bsen)
-        self._set_step_enabled(1, not is_electrical)
-        self._set_step_enabled(2, not is_diag)
+        self.btn_run.setText("Generate report" if is_report else "Run analysis")
+        self._set_step_enabled(1, not (is_electrical or is_report))
+        self._set_step_enabled(2, not (is_diag or is_report))
         self.steps.setCurrentRow(0)
         self._update_steps()
-        diag_index = self.tabs.indexOf(self.diagnostics.results)
+        special = {
+            self.tabs.indexOf(self.diagnostics.results): is_diag,
+            self.tabs.indexOf(self.report_results): is_report,
+        }
+        standard = not (is_diag or is_report)
         log_index = self.tabs.indexOf(self.log)
         for i in range(self.tabs.count()):
-            self.tabs.setTabVisible(i, i == log_index or (i == diag_index) == is_diag)
+            self.tabs.setTabVisible(i, i == log_index or special.get(i, standard))
         if is_diag:
-            self.tabs.setCurrentIndex(diag_index)
-        elif self.tabs.currentIndex() == diag_index:
+            self.tabs.setCurrentWidget(self.diagnostics.results)
+        elif is_report:
+            self.tabs.setCurrentWidget(self.report_results)
+        elif self.tabs.currentIndex() in special:
             self.tabs.setCurrentWidget(self.summary_page)
 
         self.temp_path.setEnabled(is_bsen or is_temp)
@@ -740,6 +756,9 @@ class MainWindow(QMainWindow):
             self.brand_subtitle.setText(
                 "System diagnostics from the test's power, temperature and pressure logs"
             )
+        elif is_report:
+            self.setWindowTitle("ADE Insight — Product test report")
+            self.brand_subtitle.setText("ISO 22041 Word/PDF report from BS EN 22041 runs")
         elif is_temp:
             self.setWindowTitle("ADE Insight — Temperature analysis")
             self.brand_subtitle.setText("Standalone temperature and humidity analysis")
@@ -779,6 +798,17 @@ class MainWindow(QMainWindow):
         def ok(path: str) -> bool:
             return bool(path.strip()) and Path(path.strip()).is_file()
 
+        if mode == "report":
+            n = len(self.report_inputs.tests)
+            for row, (title, note) in enumerate(
+                [
+                    ("1  Report", f"{n} test(s) ✓" if self.report_inputs.ready() else "required"),
+                    ("2  Calibration", "n/a"),
+                    ("3  Settings", "n/a"),
+                ]
+            ):
+                self.steps.item(row).setText(f"{title}\n     {note}")
+            return
         if mode == "diagnostics":
             d = self.diagnostics.inputs
             test_done = d.mode() != SOURCE_FILES or (
@@ -834,6 +864,7 @@ class MainWindow(QMainWindow):
             "inputs": capture(self._project_widgets()),
             "calibration": self.probe_cal.state(),
             "diagnostics": self.diagnostics.inputs.state(),
+            "report": self.report_inputs.spec().to_dict(),
         }
 
     def apply_project_state(self, data: dict[str, Any]) -> list[str]:
@@ -852,6 +883,11 @@ class MainWindow(QMainWindow):
         notes += [f"input '{k}'" for k in skipped]
         notes += self.probe_cal.set_state(data.get("calibration") or {})
         notes += self.diagnostics.inputs.set_state(data.get("diagnostics") or {})
+        if isinstance(data.get("report"), dict):
+            try:
+                self.report_inputs.set_spec(ReportSpec.from_dict(data["report"]))
+            except (TypeError, ValueError) as e:
+                notes.append(f"report details ({e})")
         for key, value in inputs.items():
             if key.endswith("_file") and value and not Path(value).is_file():
                 notes.append(f"file not found: {value}")
@@ -869,6 +905,7 @@ class MainWindow(QMainWindow):
         self._test_start_user_set = False
         self.probe_cal.set_state({})
         self.diagnostics.inputs.set_state({"reset": True})
+        self.report_inputs.set_spec(ReportSpec())
         self._project_path = None
         self.project_label.setText("Unsaved project")
         self._update_steps()
@@ -1578,6 +1615,10 @@ class MainWindow(QMainWindow):
         if self.jobs.is_running():
             return
 
+        if mode == "report":
+            self.generate_report()
+            return
+
         if mode == "diagnostics":
             try:
                 job = self.diagnostics.prepare_job(
@@ -1709,6 +1750,28 @@ class MainWindow(QMainWindow):
         self.summary_cards.empty.setText("Run failed — see Logs for details.")
         self.tabs.setCurrentWidget(self.log)
         QMessageBox.critical(self, "Run failed", message)
+
+    def generate_report(self) -> None:
+        if not self.report_inputs.ready():
+            QMessageBox.critical(
+                self, "Product report", "Choose the product and add at least one run folder."
+            )
+            return
+        spec = self.report_inputs.spec()
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = Path(self.out_dir.text().strip() or "out/gui") / f"report_{stamp}"
+        out.mkdir(parents=True, exist_ok=True)
+        save_report_spec(out / "report.adereport", spec)
+        self._start_job("Report", report_job(spec, out), self._on_report_done)
+
+    def _on_report_done(self, out: dict[str, Any]) -> None:
+        docx_path = Path(out["docx"])
+        self._last_run_dir = docx_path.parent
+        self.report_results.show_result(docx_path, out["pdf"], out["missing"], out["warnings"])
+        for w in out["warnings"]:
+            self.log_line(f"Warning: {w}")
+        self.tabs.setCurrentWidget(self.report_results)
+        self._job_ended(f"Report saved to {docx_path.parent.name}")
 
     def _on_diagnostics_done(self, out: Any) -> None:
         run_dir = self.diagnostics.show_result(out)

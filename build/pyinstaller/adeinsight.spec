@@ -9,6 +9,7 @@ block_cipher = None
 pyside6_datas = collect_data_files("PySide6")
 pyside6_bins = collect_dynamic_libs("PySide6")
 mpl_datas = collect_data_files("matplotlib")
+docx_datas = collect_data_files("docx")  # python-docx default parts
 
 hiddenimports = (
     collect_submodules("PySide6")
@@ -26,8 +27,11 @@ a = Analysis(
         ("../../src/ade_insight/gui/style.qss", "ade_insight/gui"),
         ("../../src/ade_insight/gui/assets", "ade_insight/gui/assets"),
         ("../../src/ade_insight/diagnostics/data", "ade_insight/diagnostics/data"),
+        ("../../src/ade_insight/report/templates", "ade_insight/report/templates"),
+        ("../../src/ade_insight/report/_lo_export.py", "ade_insight/report"),
         *pyside6_datas,
         *mpl_datas,
+        *docx_datas,
     ],
     hiddenimports=hiddenimports,
 )

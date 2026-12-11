@@ -125,3 +125,41 @@ def align(
         for f in result.failed_reasons:
             typer.echo(f"- {f}")
         raise typer.Exit(code=1)
+
+
+@app.command("report")
+def report(
+    spec_file: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Report definition (.adereport) or project (.adeproj)"
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Word file (default: next to the spec)"),
+    pdf: bool = typer.Option(True, "--pdf/--no-pdf", help="Also export a PDF"),
+    template: Path | None = typer.Option(None, "--template", exists=True, help="Word template"),
+):
+    """ISO 22041 product test report (Word, and PDF) from BS EN 22041 run folders."""
+    from ade_insight.report.docx_report import build_report
+    from ade_insight.report.pdf import PdfUnavailable, docx_to_pdf
+    from ade_insight.report.spec import load_report_spec
+
+    try:
+        spec = load_report_spec(spec_file)
+        name = spec.file_reference or spec_file.stem
+        target = out or spec_file.with_name(f"{name} {spec.title or 'Test Report'}.docx")
+        built = build_report(spec, target, template=template)
+    except (ValueError, OSError) as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"Word report: {built.path}")
+    if pdf:
+        try:
+            pdf_path, notes = docx_to_pdf(built.path)
+            typer.echo(f"PDF: {pdf_path}")
+            for n in notes:
+                typer.echo(f"Note: {n}")
+        except PdfUnavailable as e:
+            typer.echo(f"PDF not created: {e}")
+    for w in built.warnings:
+        typer.echo(f"Warning: {w}")
+    if built.missing:
+        typer.echo("To complete in the report:")
+        for m in built.missing:
+            typer.echo(f"- {m}")

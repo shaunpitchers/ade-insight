@@ -19,6 +19,7 @@ dependencies = [
   "typer>=0.9",
   "rich>=13.0",
   "openpyxl>=3.1",  # annual probe calibration workbook
+  "python-docx>=1.1",  # ISO 22041 Word test report
 ]
 
 [project.optional-dependencies]
@@ -58,4 +59,4 @@ pythonpath = ["src"]
 markers = ["slow: end-to-end runs on recorded test data (deselect with -m 'not slow')"]
 
 [tool.setuptools.package-data]
-ade_insight = ["gui/style.qss", "gui/assets/*.png", "gui/assets/*.svg", "diagnostics/data/*.json", "diagnostics/data/*.svg"]
+ade_insight = ["gui/style.qss", "gui/assets/*.png", "gui/assets/*.svg", "diagnostics/data/*.json", "diagnostics/data/*.svg", "report/templates/*.docx"]
