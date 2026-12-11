@@ -17,10 +17,10 @@ class RefrigerationSample:
     liquid_line_temp_c: float
     product_space_temp_c: float | None = None
     ambient_temp_c: float | None = None
-    evaporator_air_in_c: float | None = None
-    evaporator_air_out_c: float | None = None
-    condenser_air_in_c: float | None = None
-    condenser_air_out_c: float | None = None
+    evaporator_air_in_c: float | None = None  # air-on: air entering the evaporator coil
+    evaporator_air_out_c: float | None = None  # air-off: air leaving the evaporator coil
+    condenser_air_in_c: float | None = None  # air-on: air entering the condenser coil
+    condenser_air_out_c: float | None = None  # air-off: air leaving the condenser coil
     discharge_temp_c: float | None = None
 
 
@@ -29,14 +29,139 @@ class RefrigerationMetrics:
     suction_pressure_bar_abs: float
     liquid_pressure_bar_abs: float
     evaporating_temp_c: float
+    evaporating_bubble_temp_c: float
     condensing_temp_c: float
+    condensing_dew_temp_c: float
+    evaporator_glide_k: float
+    condenser_glide_k: float
     superheat_k: float
     subcooling_k: float
     pressure_ratio: float
+    temperature_lift_k: float
+    discharge_superheat_k: float | None
     evaporator_air_delta_k: float | None
     condenser_air_delta_k: float | None
+    evaporator_td_k: float | None
     evaporator_approach_k: float | None
-    condenser_approach_k: float | None
+    condenser_split_k: float | None
+    condenser_air_recirculation_k: float | None
+
+
+@dataclass(frozen=True)
+class MetricInfo:
+    label: str
+    unit: str
+    definition: str
+
+
+# Human-readable definitions for every metric (GUI labels/tooltips, reports).
+# Blends: superheat uses the dew point and subcooling the bubble point at the measured
+# pressure; TD, split, lift and discharge superheat are referenced to the dew point.
+METRIC_INFO: dict[str, MetricInfo] = {
+    "suction_pressure_bar_abs": MetricInfo(
+        "Suction pressure", "bar abs", "Measured suction pressure + atmospheric."
+    ),
+    "liquid_pressure_bar_abs": MetricInfo(
+        "Liquid pressure", "bar abs", "Measured liquid-line pressure + atmospheric."
+    ),
+    "evaporating_temp_c": MetricInfo(
+        "Evaporating temperature (dew)",
+        "°C",
+        "Dew-point saturation temperature at suction pressure.",
+    ),
+    "evaporating_bubble_temp_c": MetricInfo(
+        "Evaporating temperature (bubble)",
+        "°C",
+        "Bubble-point saturation temperature at suction pressure.",
+    ),
+    "condensing_temp_c": MetricInfo(
+        "Condensing temperature (bubble)",
+        "°C",
+        "Bubble-point saturation temperature at liquid pressure.",
+    ),
+    "condensing_dew_temp_c": MetricInfo(
+        "Condensing temperature (dew)", "°C", "Dew-point saturation temperature at liquid pressure."
+    ),
+    "evaporator_glide_k": MetricInfo(
+        "Glide at suction pressure", "K", "Evaporating dew − bubble. Zero for pure refrigerants."
+    ),
+    "condenser_glide_k": MetricInfo(
+        "Glide at liquid pressure", "K", "Condensing dew − bubble. Zero for pure refrigerants."
+    ),
+    "superheat_k": MetricInfo(
+        "Suction superheat", "K", "Suction line temperature − evaporating temperature (dew)."
+    ),
+    "subcooling_k": MetricInfo(
+        "Liquid subcooling", "K", "Condensing temperature (bubble) − liquid line temperature."
+    ),
+    "pressure_ratio": MetricInfo(
+        "Pressure ratio", "", "Liquid pressure ÷ suction pressure (both absolute)."
+    ),
+    "temperature_lift_k": MetricInfo(
+        "Temperature lift", "K", "Condensing (dew) − evaporating (dew) temperature."
+    ),
+    "discharge_superheat_k": MetricInfo(
+        "Discharge superheat",
+        "K",
+        "Discharge line temperature − condensing temperature (dew). Low suggests liquid "
+        "floodback; high suggests the compressor is running hot.",
+    ),
+    "evaporator_air_delta_k": MetricInfo(
+        "Evaporator air ΔT",
+        "K",
+        "Evaporator air-on (entering coil) − air-off (leaving coil). The temperature drop of "
+        "the air passing through the evaporator.",
+    ),
+    "condenser_air_delta_k": MetricInfo(
+        "Condenser air ΔT",
+        "K",
+        "Condenser air-off (leaving coil) − air-on (entering coil). The temperature rise of "
+        "the air passing through the condenser.",
+    ),
+    "evaporator_td_k": MetricInfo(
+        "Evaporator TD",
+        "K",
+        "Evaporator air-on − evaporating temperature (dew). Usually a design value; drives "
+        "dehumidification and frosting.",
+    ),
+    "evaporator_approach_k": MetricInfo(
+        "Evaporator air-off approach",
+        "K",
+        "Evaporator air-off − evaporating temperature (dew).",
+    ),
+    "condenser_split_k": MetricInfo(
+        "Condenser split",
+        "K",
+        "Condensing temperature (dew) − condenser air-on. Compare with the design split to "
+        "judge condenser performance at this ambient.",
+    ),
+    "condenser_air_recirculation_k": MetricInfo(
+        "Condenser air recirculation",
+        "K",
+        "Condenser air-on − ambient. Above a few K suggests hot discharge air is being drawn "
+        "back into the condenser intake.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DiagnosticThresholds:
+    """Rule thresholds. Presets per system type (capillary, TXV, EEV...) can be added."""
+
+    name: str = "Default"
+    low_charge_superheat_above_k: float = 14.0
+    low_charge_subcooling_below_k: float = 3.0
+    overcharge_superheat_below_k: float = 3.0
+    overcharge_subcooling_above_k: float = 12.0
+    restriction_superheat_above_k: float = 14.0
+    restriction_subcooling_above_k: float = 8.0
+    low_evaporator_air_delta_below_k: float = 2.0
+    high_condenser_air_delta_above_k: float = 18.0
+    high_pressure_ratio_above: float = 8.0
+
+
+DEFAULT_THRESHOLDS = DiagnosticThresholds()
+THRESHOLD_PRESETS: dict[str, DiagnosticThresholds] = {DEFAULT_THRESHOLDS.name: DEFAULT_THRESHOLDS}
 
 
 @dataclass(frozen=True)
@@ -53,22 +178,18 @@ class RefrigerationDiagnosticResult:
     metrics: dict[str, Any]
     findings: list[dict[str, str]]
     thermo_source: str | None = None
+    threshold_preset: str = DEFAULT_THRESHOLDS.name
 
 
 def gauge_bar_to_abs_bar(value_bar_g: float, *, atmospheric_bar: float = ATM_PRESSURE_BAR) -> float:
     return float(value_bar_g) + float(atmospheric_bar)
 
 
-def _delta(inlet: float | None, outlet: float | None) -> float | None:
-    if inlet is None or outlet is None:
+def _diff(a: float | None, b: float | None) -> float | None:
+    """a − b, or None if either is missing."""
+    if a is None or b is None:
         return None
-    return float(inlet) - float(outlet)
-
-
-def _positive_delta(outlet: float | None, inlet: float | None) -> float | None:
-    if inlet is None or outlet is None:
-        return None
-    return float(outlet) - float(inlet)
+    return float(a) - float(b)
 
 
 def compute_refrigeration_metrics(
@@ -80,100 +201,130 @@ def compute_refrigeration_metrics(
     if suction_abs_bar <= 0 or liquid_abs_bar <= 0:
         raise ValueError("Absolute pressures must be greater than zero.")
 
-    evaporating_temp_c = thermo.saturation_temperature_c(
-        refrigerant=sample.refrigerant,
-        pressure_kpa_abs=suction_abs_bar * 100.0,
-        quality=1.0,
-    )
-    condensing_temp_c = thermo.saturation_temperature_c(
-        refrigerant=sample.refrigerant,
-        pressure_kpa_abs=liquid_abs_bar * 100.0,
-        quality=0.0,
-    )
+    def tsat(pressure_bar_abs: float, quality: float) -> float:
+        return thermo.saturation_temperature_c(
+            refrigerant=sample.refrigerant,
+            pressure_kpa_abs=pressure_bar_abs * 100.0,
+            quality=quality,
+        )
 
-    evap_air_delta = _delta(sample.evaporator_air_in_c, sample.evaporator_air_out_c)
-    condenser_air_delta = _positive_delta(sample.condenser_air_out_c, sample.condenser_air_in_c)
-    evap_approach = (
-        float(sample.evaporator_air_out_c) - evaporating_temp_c
-        if sample.evaporator_air_out_c is not None
-        else None
-    )
-    condenser_approach = (
-        condensing_temp_c - float(sample.condenser_air_in_c)
-        if sample.condenser_air_in_c is not None
-        else None
-    )
+    evap_dew = tsat(suction_abs_bar, 1.0)
+    evap_bubble = tsat(suction_abs_bar, 0.0)
+    cond_bubble = tsat(liquid_abs_bar, 0.0)
+    cond_dew = tsat(liquid_abs_bar, 1.0)
 
     return RefrigerationMetrics(
         suction_pressure_bar_abs=suction_abs_bar,
         liquid_pressure_bar_abs=liquid_abs_bar,
-        evaporating_temp_c=evaporating_temp_c,
-        condensing_temp_c=condensing_temp_c,
-        superheat_k=float(sample.suction_line_temp_c) - evaporating_temp_c,
-        subcooling_k=condensing_temp_c - float(sample.liquid_line_temp_c),
+        evaporating_temp_c=evap_dew,
+        evaporating_bubble_temp_c=evap_bubble,
+        condensing_temp_c=cond_bubble,
+        condensing_dew_temp_c=cond_dew,
+        evaporator_glide_k=evap_dew - evap_bubble,
+        condenser_glide_k=cond_dew - cond_bubble,
+        superheat_k=float(sample.suction_line_temp_c) - evap_dew,
+        subcooling_k=cond_bubble - float(sample.liquid_line_temp_c),
         pressure_ratio=liquid_abs_bar / suction_abs_bar,
-        evaporator_air_delta_k=evap_air_delta,
-        condenser_air_delta_k=condenser_air_delta,
-        evaporator_approach_k=evap_approach,
-        condenser_approach_k=condenser_approach,
+        temperature_lift_k=cond_dew - evap_dew,
+        discharge_superheat_k=_diff(sample.discharge_temp_c, cond_dew),
+        evaporator_air_delta_k=_diff(sample.evaporator_air_in_c, sample.evaporator_air_out_c),
+        condenser_air_delta_k=_diff(sample.condenser_air_out_c, sample.condenser_air_in_c),
+        evaporator_td_k=_diff(sample.evaporator_air_in_c, evap_dew),
+        evaporator_approach_k=_diff(sample.evaporator_air_out_c, evap_dew),
+        condenser_split_k=_diff(cond_dew, sample.condenser_air_in_c),
+        condenser_air_recirculation_k=_diff(sample.condenser_air_in_c, sample.ambient_temp_c),
     )
 
 
-def diagnose_refrigeration(metrics: RefrigerationMetrics) -> list[DiagnosticFinding]:
+def diagnose_refrigeration(
+    metrics: RefrigerationMetrics,
+    thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
+) -> list[DiagnosticFinding]:
+    t = thresholds
+    sh = metrics.superheat_k
+    sc = metrics.subcooling_k
     findings: list[DiagnosticFinding] = []
 
-    if metrics.superheat_k > 14 and metrics.subcooling_k < 3:
+    if sh > t.low_charge_superheat_above_k and sc < t.low_charge_subcooling_below_k:
         findings.append(
             DiagnosticFinding(
                 code="possible_low_charge",
                 severity="warning",
                 title="Possible low refrigerant charge",
-                detail="High superheat with low subcooling is consistent with low charge or starvation.",
+                detail=(
+                    f"Superheat {sh:.1f} K > {t.low_charge_superheat_above_k:g} K with subcooling "
+                    f"{sc:.1f} K < {t.low_charge_subcooling_below_k:g} K: consistent with low "
+                    "charge or evaporator starvation."
+                ),
             )
         )
-    if metrics.superheat_k < 3 and metrics.subcooling_k > 12:
+    if sh < t.overcharge_superheat_below_k and sc > t.overcharge_subcooling_above_k:
         findings.append(
             DiagnosticFinding(
                 code="possible_overcharge",
                 severity="warning",
                 title="Possible overcharge",
-                detail="Low superheat with high subcooling is consistent with overcharge or excess liquid backing up.",
+                detail=(
+                    f"Superheat {sh:.1f} K < {t.overcharge_superheat_below_k:g} K with subcooling "
+                    f"{sc:.1f} K > {t.overcharge_subcooling_above_k:g} K: consistent with "
+                    "overcharge or excess liquid backing up in the condenser."
+                ),
             )
         )
-    if metrics.superheat_k > 14 and metrics.subcooling_k > 8:
+    if sh > t.restriction_superheat_above_k and sc > t.restriction_subcooling_above_k:
         findings.append(
             DiagnosticFinding(
                 code="possible_liquid_line_restriction",
                 severity="warning",
                 title="Possible liquid-line restriction",
-                detail="High superheat with normal/high subcooling can indicate a restriction, drier issue, or metering fault.",
+                detail=(
+                    f"Superheat {sh:.1f} K > {t.restriction_superheat_above_k:g} K with subcooling "
+                    f"{sc:.1f} K > {t.restriction_subcooling_above_k:g} K: can indicate a "
+                    "restriction, blocked drier, or metering device fault."
+                ),
             )
         )
-    if metrics.evaporator_air_delta_k is not None and metrics.evaporator_air_delta_k < 2:
+    evap_dt = metrics.evaporator_air_delta_k
+    if evap_dt is not None and evap_dt < t.low_evaporator_air_delta_below_k:
         findings.append(
             DiagnosticFinding(
                 code="low_evaporator_air_delta",
                 severity="notice",
-                title="Low evaporator air temperature drop",
-                detail="A small evaporator air delta can indicate airflow, load, control, or refrigerant-side issues.",
+                title="Low evaporator air ΔT (air-on − air-off)",
+                detail=(
+                    f"Air leaving the evaporator is only {evap_dt:.1f} K colder than the air "
+                    f"entering it (limit {t.low_evaporator_air_delta_below_k:g} K): the coil is "
+                    "removing little heat. Check for an iced or blocked coil, fan speed, low "
+                    "load, or refrigerant starvation."
+                ),
             )
         )
-    if metrics.condenser_air_delta_k is not None and metrics.condenser_air_delta_k > 18:
+    cond_dt = metrics.condenser_air_delta_k
+    if cond_dt is not None and cond_dt > t.high_condenser_air_delta_above_k:
         findings.append(
             DiagnosticFinding(
                 code="high_condenser_air_delta",
                 severity="warning",
-                title="High condenser air temperature rise",
-                detail="A high condenser air delta can indicate restricted airflow or elevated heat rejection load.",
+                title="High condenser air ΔT (air-off − air-on)",
+                detail=(
+                    f"Air leaving the condenser is {cond_dt:.1f} K warmer than the air entering "
+                    f"it (limit {t.high_condenser_air_delta_above_k:g} K): too little airflow for "
+                    "the heat rejected. Check for a dirty coil, failed or slow fan, or blocked "
+                    "intake."
+                ),
             )
         )
-    if metrics.pressure_ratio > 8:
+    if metrics.pressure_ratio > t.high_pressure_ratio_above:
         findings.append(
             DiagnosticFinding(
                 code="high_pressure_ratio",
                 severity="warning",
                 title="High pressure ratio",
-                detail="High compression ratio can indicate high condensing pressure, low suction pressure, or compressor stress.",
+                detail=(
+                    f"Pressure ratio {metrics.pressure_ratio:.1f}:1 > "
+                    f"{t.high_pressure_ratio_above:g}:1: high condensing pressure, low suction "
+                    "pressure, or compressor stress."
+                ),
             )
         )
     if not findings:
@@ -192,12 +343,14 @@ def diagnose_refrigeration(metrics: RefrigerationMetrics) -> list[DiagnosticFind
 def analyse_refrigeration_sample(
     sample: RefrigerationSample,
     thermo: ThermoProvider,
+    thresholds: DiagnosticThresholds = DEFAULT_THRESHOLDS,
 ) -> RefrigerationDiagnosticResult:
     metrics = compute_refrigeration_metrics(sample, thermo)
-    findings = diagnose_refrigeration(metrics)
+    findings = diagnose_refrigeration(metrics, thresholds)
     return RefrigerationDiagnosticResult(
         sample=asdict(sample),
         metrics=asdict(metrics),
         findings=[asdict(finding) for finding in findings],
         thermo_source=getattr(thermo, "source_name", None),
+        threshold_preset=thresholds.name,
     )

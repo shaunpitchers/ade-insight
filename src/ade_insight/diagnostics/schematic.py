@@ -21,6 +21,10 @@ DEFAULT_METRIC_ELEMENT_IDS = {
     "pressure_ratio": "pressure_ratio_label",
     "evaporator_air_delta_k": "evaporator_air_delta_label",
     "condenser_air_delta_k": "condenser_air_delta_label",
+    "condenser_split_k": "condenser_split_label",
+    "evaporator_td_k": "evaporator_td_label",
+    "discharge_superheat_k": "discharge_superheat_label",
+    "temperature_lift_k": "temperature_lift_label",
 }
 
 
