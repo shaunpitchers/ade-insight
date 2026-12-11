@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import os
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ade_insight.core.products import PRODUCTS
+from ade_insight.gui.project import remember, remembered
 from ade_insight.report.results import load_test_results
 from ade_insight.report.spec import (
     ROOM_ROWS,
@@ -37,7 +39,10 @@ from ade_insight.report.spec import (
     CabinetDetails,
     ReportSpec,
     ReportTest,
+    next_revision,
 )
+
+REMEMBERED_PEOPLE = ("prepared_by", "checked_by")
 
 
 def open_path(path: Path) -> None:
@@ -165,7 +170,19 @@ class ReportInputs(QWidget):
 
         doc_box = QGroupBox("Document")
         f = QFormLayout(doc_box)
-        f.addRow("File reference:", self.file_reference)
+        self.new_revision = QPushButton("New revision")
+        self.new_revision.setObjectName("secondary")
+        self.new_revision.setToolTip(
+            "Reissue: bump the revision letter (ADE-7268-A → B) and add a change-record row."
+        )
+        self.new_revision.clicked.connect(self.bump_revision)
+        ref_row = QHBoxLayout()
+        ref_row.addWidget(self.file_reference, 1)
+        ref_row.addWidget(self.new_revision)
+        self.file_reference.setToolTip(
+            "Next free ADE number from the register (test reports are 7000s), e.g. ADE-7270-A."
+        )
+        f.addRow("File reference:", ref_row)
         f.addRow("Title:", self.title)
         f.addRow("Description:", self.description)
         f.addRow("Prepared for:", self.prepared_for)
@@ -262,6 +279,34 @@ class ReportInputs(QWidget):
         layout.addWidget(changes_box)
         layout.addStretch(1)
         self.product.currentTextChanged.connect(lambda _t: self.changed.emit())
+        self._fill_remembered()
+
+    def _fill_remembered(self) -> None:
+        for key in REMEMBERED_PEOPLE:
+            edit = getattr(self, key)
+            if not edit.text().strip():
+                edit.setText(remembered(f"report_{key}"))
+
+    def remember_people(self) -> None:
+        """Keep 'prepared by' / 'checked by' for the next report on this machine."""
+        for key in REMEMBERED_PEOPLE:
+            remember(f"report_{key}", getattr(self, key).text())
+
+    def bump_revision(self) -> None:
+        ref = self.file_reference.text().strip()
+        new = next_revision(ref)
+        if new == ref:
+            QMessageBox.information(
+                self, "New revision", "Enter a file reference ending in a revision letter first."
+            )
+            return
+        self.file_reference.setText(new)
+        self.revision_date.clear()
+        r = self.changes.rowCount()
+        self.changes.insertRow(r)
+        self.changes.setItem(r, 0, QTableWidgetItem(dt.date.today().strftime("%d/%m/%Y")))
+        self.changes.setItem(r, 1, QTableWidgetItem(f"Revision {new[-1]}"))
+        self.changes.setCurrentCell(r, 2)
 
     @staticmethod
     def _picker(edit: QLineEdit) -> QHBoxLayout:
@@ -418,6 +463,7 @@ class ReportInputs(QWidget):
             for c, key in enumerate(("date", "change", "reason")):
                 self.changes.setItem(r, c, QTableWidgetItem(rec.get(key, "")))
         self.tests = list(spec.tests)
+        self._fill_remembered()
         self._refresh()
 
     def ready(self) -> bool:

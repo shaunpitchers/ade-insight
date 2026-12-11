@@ -22,8 +22,29 @@ class ProductSpec:
 
 # Your products
 PRODUCTS: dict[str, ProductSpec] = {
-    "VCS": ProductSpec("VCS", width_mm=1100, depth_mm=700, height_mm=397, net_volume_l=86.0),
-    "VCR": ProductSpec("VCR", width_mm=880, depth_mm=885, height_mm=397, net_volume_l=86.0),
+    # VCS / VCR (/ VCM) share the drawer and are covered by one test (ADE-7267-A).
+    "VCS": ProductSpec(
+        "VCS",
+        width_mm=1100,
+        depth_mm=700,
+        height_mm=397,
+        net_volume_l=86.0,
+        internal_width_mm=690,
+        internal_depth_mm=549,
+        internal_height_mm=222,
+        drawers=1,
+    ),
+    "VCR": ProductSpec(
+        "VCR",
+        width_mm=880,
+        depth_mm=885,
+        height_mm=397,
+        net_volume_l=86.0,
+        internal_width_mm=690,
+        internal_depth_mm=549,
+        internal_height_mm=222,
+        drawers=1,
+    ),
     "VCC": ProductSpec(
         "VCC",
         width_mm=450,
@@ -35,7 +56,17 @@ PRODUCTS: dict[str, ProductSpec] = {
         internal_height_mm=380,
         drawers=1,
     ),
-    "VLS": ProductSpec("VLS", width_mm=1100, depth_mm=700, height_mm=349, net_volume_l=65.0),
+    "VLS": ProductSpec(  # ADE-7269-A
+        "VLS",
+        width_mm=1100,
+        depth_mm=700,
+        height_mm=349,
+        net_volume_l=65.0,
+        internal_width_mm=690,
+        internal_depth_mm=549,
+        internal_height_mm=169,
+        drawers=1,
+    ),
 }
 
 

@@ -38,6 +38,7 @@ FIGURE_WIDTH = Mm(150)
 # the report is generated (insert_loaded_photo).
 PHOTO_BOOKMARK = "ADE_LOADED_CABINET_PHOTO"
 PHOTO_CAPTION = "Photograph of the loaded cabinet."
+FILE_REF_RE = re.compile(r"ADE-7\d{3}-[A-Z]")
 
 
 @dataclass
@@ -771,6 +772,11 @@ def build_report(
     entries = {id(r): e for e, r in pairs}
     missing: list[str] = []
     warnings: list[str] = []
+    if spec.file_reference and not FILE_REF_RE.fullmatch(spec.file_reference):
+        warnings.append(
+            f"File reference '{spec.file_reference}' is not in the form ADE-7nnn-A "
+            "(test reports are numbered in the 7000s, with a revision letter)."
+        )
     for r in ordered:
         name = r.run_dir.name
         if not r.climate_class:

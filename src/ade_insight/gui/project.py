@@ -119,3 +119,13 @@ def last_dir() -> str:
 def remember_dir(path: str | Path) -> None:
     p = Path(path)
     _settings().setValue("last_dir", str(p if p.is_dir() else p.parent))
+
+
+def remembered(key: str) -> str:
+    """A value kept between sessions on this machine (e.g. report 'prepared by')."""
+    return str(_settings().value(f"remember/{key}", "") or "")
+
+
+def remember(key: str, value: str) -> None:
+    if value.strip():
+        _settings().setValue(f"remember/{key}", value.strip())

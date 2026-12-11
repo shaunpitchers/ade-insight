@@ -374,3 +374,76 @@ def test_gui_generates_report(runs, tmp_path, monkeypatch):
     assert len(w.report_inputs.tests) == 2
     w.close()
     app.processEvents()
+
+
+def test_file_reference_and_revision():
+    from ade_insight.report.spec import next_revision
+
+    assert next_revision("ADE-7268-A") == "ADE-7268-B"
+    assert next_revision("ADE-7268") == "ADE-7268"
+
+
+def test_file_reference_warning(runs, tmp_path):
+    spec = make_spec(runs)
+    assert any("ADE-7nnn-A" in w for w in build_report(spec, tmp_path / "a.docx").warnings)
+    spec.file_reference = "ADE-7270-A"
+    assert not any("ADE-7nnn-A" in w for w in build_report(spec, tmp_path / "b.docx").warnings)
+
+
+def test_template_uses_current_logo():
+    from PIL import Image
+
+    from ade_insight.report.docx_report import DEFAULT_TEMPLATE
+
+    asset = Path(__file__).parents[1] / "src/ade_insight/gui/assets/adande_logo.png"
+    with zipfile.ZipFile(DEFAULT_TEMPLATE) as z:
+        import io
+
+        logo = Image.open(io.BytesIO(z.read("word/media/image1.png"))).convert("RGBA")
+    current = Image.open(asset).convert("RGBA")
+    assert logo.width == logo.height == max(current.size)  # padded square, not stretched
+
+    def flat(im):  # what is visible: composite on white
+        bg = Image.new("RGBA", im.size, "white")
+        return Image.alpha_composite(bg, im).convert("RGB")
+
+    x, y = (logo.width - current.width) // 2, (logo.height - current.height) // 2
+    inner = logo.crop((x, y, x + current.width, y + current.height))
+    assert flat(inner).tobytes() == flat(current).tobytes()
+
+
+def test_products_have_internal_dimensions():
+    from ade_insight.core.products import PRODUCTS
+
+    for p in PRODUCTS.values():
+        assert p.internal_width_mm and p.internal_depth_mm and p.internal_height_mm, p.name
+        assert p.drawers == 1
+    assert PRODUCTS["VLS"].internal_height_mm == 169
+    assert PRODUCTS["VCS"].internal_height_mm == PRODUCTS["VCR"].internal_height_mm == 222
+
+
+def test_gui_remembers_people_and_bumps_revision(tmp_path):
+    pytest.importorskip("PySide6.QtWidgets")
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from ade_insight.gui.report_panel import ReportInputs
+
+    QApplication.instance() or QApplication([])
+    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp_path / "settings"))
+    a = ReportInputs()
+    assert a.prepared_by.text() == ""
+    a.prepared_by.setText("Shaun Pitchers (Technical & Commercial Project Engineer)")
+    a.checked_by.setText("A. Checker (Engineering Manager)")
+    a.remember_people()
+    b = ReportInputs()
+    assert b.prepared_by.text().startswith("Shaun Pitchers")
+    b.set_spec(ReportSpec())  # new project keeps the remembered names
+    assert b.checked_by.text() == "A. Checker (Engineering Manager)"
+    b.file_reference.setText("ADE-7270-A")
+    b.bump_revision()
+    assert b.file_reference.text() == "ADE-7270-B"
+    assert b.spec().change_record[-1]["change"] == "Revision B"

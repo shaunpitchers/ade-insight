@@ -1759,6 +1759,7 @@ class MainWindow(QMainWindow):
             )
             return
         spec = self.report_inputs.spec()
+        self.report_inputs.remember_people()
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         out = Path(self.out_dir.text().strip() or "out/gui") / f"report_{stamp}"
         out.mkdir(parents=True, exist_ok=True)

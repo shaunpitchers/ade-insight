@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -116,3 +117,9 @@ def load_report_spec(path: str | Path) -> ReportSpec:
     if isinstance(data, dict) and isinstance(data.get("report"), dict):
         return ReportSpec.from_dict(data["report"])
     raise ValueError(f"{path} is not an ADE Insight report (or a project with a report).")
+
+
+def next_revision(file_reference: str) -> str:
+    """ADE-7268-A -> ADE-7268-B; unchanged if there is no trailing revision letter."""
+    m = re.fullmatch(r"(.*-)([A-Y])", file_reference.strip())
+    return f"{m.group(1)}{chr(ord(m.group(2)) + 1)}" if m else file_reference
