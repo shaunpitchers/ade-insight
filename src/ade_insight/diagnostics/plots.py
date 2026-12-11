@@ -143,8 +143,22 @@ def plot_electrical_diagnostics(
         pf_ax.set_ylabel("Power factor")
         pf_ax.set_ylim(0, 1.05)
         pf_ax.legend(loc="upper right", fontsize=8)
+    heater = state.get("defrost_heater")
     for ax in axes:
         _shade_running(ax, shade)
+        if heater is not None and heater.any():
+            ax.fill_between(
+                pd.to_datetime(state["time"]),
+                0,
+                1,
+                where=heater.to_numpy(dtype=bool),
+                step="post",
+                transform=ax.get_xaxis_transform(),
+                color="#f77f00",
+                alpha=0.25,
+                lw=0,
+                label="Defrost heater" if ax is axes[0] else None,
+            )
     return _finish(fig, axes, t, out_path)
 
 

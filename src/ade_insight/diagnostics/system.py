@@ -58,6 +58,7 @@ class SystemDiagnosticResult:
     # Pressure-log samples with saturation temps, superheats and subcooling (for plots).
     timeseries: pd.DataFrame | None = field(default=None, repr=False, compare=False)
     start_events: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+    defrost_events: pd.DataFrame | None = field(default=None, repr=False, compare=False)
     temperatures: pd.DataFrame | None = field(default=None, repr=False, compare=False)
     compressor_state: pd.DataFrame | None = field(default=None, repr=False, compare=False)
     refrigerant: str | None = None
@@ -66,7 +67,13 @@ class SystemDiagnosticResult:
     airflow_m3h: dict[str, float | None] = field(default_factory=dict)  # manual entries
 
     def to_dict(self) -> dict[str, Any]:
-        frames = {"timeseries", "start_events", "temperatures", "compressor_state"}
+        frames = {
+            "timeseries",
+            "start_events",
+            "defrost_events",
+            "temperatures",
+            "compressor_state",
+        }
         return {k: v for k, v in asdict(self).items() if k not in frames}
 
 
@@ -90,6 +97,18 @@ SYSTEM_METRIC_INFO: dict[str, MetricInfo] = {
         "(capacity + power). Near 0 % when both airflows and probes are right.",
     ),
 }
+
+
+def evaporator_temperature(frame: pd.DataFrame) -> pd.Series | None:
+    """Evaporator coil temperature for defrost checks: max of F1/F2, else F10 air-off."""
+    cols = [c for c in ("evaporator_inlet_temp_c", "evaporator_outlet_temp_c") if c in frame]
+    if not cols and "evaporator_air_out_c" in frame:
+        cols = ["evaporator_air_out_c"]
+    if not cols or "time" not in frame:
+        return None
+    return pd.Series(
+        frame[cols].max(axis=1).to_numpy(), index=pd.to_datetime(frame["time"]), name="evap_c"
+    )
 
 
 def detect_ambient_column(columns: list[str]) -> str | None:
@@ -144,8 +163,6 @@ def analyse_system(
         raise ValueError("No power samples in the selected window.")
 
     warnings: list[str] = []
-    elec = analyse_electrical_diagnostics(power, electrical_thresholds)
-
     cmap = map_system_channels(temps.columns)
     warnings.extend(cmap.warnings)
     if not cmap.columns:
@@ -156,6 +173,11 @@ def analyse_system(
         frame["ambient_temp_c"] = pd.to_numeric(temps[ambient_col], errors="coerce")
     else:
         warnings.append("No ambient (room temperature) column found.")
+
+    elec = analyse_electrical_diagnostics(
+        power, electrical_thresholds, evaporator_temp=evaporator_temperature(frame)
+    )
+    warnings.extend(elec.summary.get("warnings", []))
 
     steady = align_state(frame["time"], elec.state, align_tolerance_s)["steady"]
     if not steady.any():
@@ -310,6 +332,7 @@ def analyse_system(
         pressure=pressure_summary,
         timeseries=timeseries,
         start_events=elec.start_events,
+        defrost_events=elec.defrost_events,
         temperatures=frame,
         compressor_state=elec.state,
         refrigerant=refrigerant,

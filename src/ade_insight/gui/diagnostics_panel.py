@@ -422,7 +422,25 @@ class DiagnosticsResults(QWidget):
 
         self.metrics_table = self._table(["Metric", "Value", "Unit"])
         self.starts_table = self._table(
-            ["Start", "On (min)", "Off before (min)", "First power (W)", "First current (A)"]
+            [
+                "Start",
+                "On (min)",
+                "Off before (min)",
+                "First power (W)",
+                "First current (A)",
+                "Note",
+            ]
+        )
+        self.defrost_table = self._table(
+            [
+                "Start",
+                "Type",
+                "Heater (min)",
+                "Off / drip (min)",
+                "Heater (Wh)",
+                "Max evaporator (°C)",
+                "Since previous (h)",
+            ]
         )
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
@@ -437,6 +455,7 @@ class DiagnosticsResults(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(splitter, "Schematic && metrics")
         self.tabs.addTab(self.starts_table, "Compressor starts")
+        self.tabs.addTab(self.defrost_table, "Defrosts")
         self.tabs.addTab(self.details, "Details")
 
         # Findings above the tabs in a draggable split; findings scroll when there are many.
@@ -471,6 +490,7 @@ class DiagnosticsResults(QWidget):
         self.findings.clear()
         self.metrics_table.setRowCount(0)
         self.starts_table.setRowCount(0)
+        self.defrost_table.setRowCount(0)
         self.details.clear()
         self.schematic.load(b"")
 
@@ -528,7 +548,33 @@ class DiagnosticsResults(QWidget):
         self._show_metrics(r.metrics)
         self._show_schematic(out.schematic_path)
         self._show_starts(r.start_events)
+        self._show_defrosts(r.defrost_events)
         self.details.setPlainText(system_details_text(r))
+
+    def _show_defrosts(self, events: pd.DataFrame | None) -> None:
+        if events is None:
+            return
+
+        def num(v: object, fmt: str) -> str:
+            return "—" if v is None or pd.isna(v) else format(v, fmt)
+
+        self.defrost_table.setRowCount(len(events))
+        for i, row in enumerate(events.itertuples(index=False)):
+            kind = row.type if row.confidence == "confirmed" else f"{row.type} (probable)"
+            cells = [
+                f"{row.start:%Y-%m-%d %H:%M:%S}",
+                kind,
+                num(row.heater_minutes, ".1f") if row.type == "electric" else "—",
+                num(row.off_minutes, ".1f"),
+                num(row.heater_energy_Wh, ".1f") if row.type == "electric" else "—",
+                num(row.max_evaporator_temp_c, ".1f"),
+                num(row.hours_since_previous, ".2f"),
+            ]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col > 1:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.defrost_table.setItem(i, col, item)
 
     def _show_starts(self, events: pd.DataFrame | None) -> None:
         if events is None:
@@ -541,10 +587,13 @@ class DiagnosticsResults(QWidget):
                 "—" if pd.isna(row.off_minutes_before) else f"{row.off_minutes_before:.1f}",
                 f"{row.first_power_W:.0f}",
                 "—" if pd.isna(row.first_current_A) else f"{row.first_current_A:.2f}",
+                "after defrost"
+                if row.after_defrost
+                else ("cut short by defrost" if row.ended_by_defrost else ""),
             ]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                if col:
+                if 0 < col < 5:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.starts_table.setItem(i, col, item)
 
@@ -595,6 +644,13 @@ def system_details_text(r) -> str:
         lines.append(
             f"  {key}: {'—' if v is None else (f'{v:.3g}' if isinstance(v, float) else v)}"
         )
+    d = e.get("defrost") or {}
+    if d:
+        lines += ["", "DEFROST (heater samples are not compressor running; recovery runs excluded)"]
+        for key, v in d.items():
+            lines.append(
+                f"  {key}: {'—' if v is None else (f'{v:.3g}' if isinstance(v, float) else v)}"
+            )
     for key in ("voltage", "frequency"):
         band = e.get(key) or {}
         if band.get("samples"):

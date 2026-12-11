@@ -125,6 +125,8 @@ def run_system_diagnostic(
     summary_path.write_text(json.dumps(result.to_dict(), indent=2, default=str), "utf-8")
     if result.start_events is not None:
         result.start_events.to_csv(out_dir / "compressor_starts.csv", index=False)
+    if result.defrost_events is not None and len(result.defrost_events):
+        result.defrost_events.to_csv(out_dir / "defrosts.csv", index=False)
     if result.timeseries is not None:
         result.timeseries.to_csv(out_dir / "pressure_timeseries.csv", index=False)
 

@@ -8,6 +8,11 @@ import numpy as np
 import pandas as pd
 
 from ade_insight.core.energy import _compressor_state_hysteresis
+from ade_insight.diagnostics.defrost import (
+    DEFAULT_DEFROST_THRESHOLDS,
+    DefrostThresholds,
+    analyse_defrost,
+)
 from ade_insight.diagnostics.refrigeration import DiagnosticFinding
 
 
@@ -24,6 +29,7 @@ class ElectricalThresholds:
     frequency_tolerance_pct: float = 1.0
     low_power_factor_below: float = 0.75
     reference_power_factor: float = 0.98
+    defrost: DefrostThresholds = DEFAULT_DEFROST_THRESHOLDS
 
 
 DEFAULT_ELECTRICAL_THRESHOLDS = ElectricalThresholds()
@@ -33,8 +39,9 @@ DEFAULT_ELECTRICAL_THRESHOLDS = ElectricalThresholds()
 class ElectricalDiagnostics:
     summary: dict[str, Any]
     start_events: pd.DataFrame
-    state: pd.DataFrame  # time, compressor_on, steady
+    state: pd.DataFrame  # time, compressor_on, steady, defrost_heater, recovery
     findings: list[DiagnosticFinding]
+    defrost_events: pd.DataFrame | None = None
 
 
 def running_state(
@@ -45,9 +52,14 @@ def running_state(
     steady = on and at least `settle_s` after the start. A run already in progress when the
     log begins is not counted as a start and is treated as settled.
     """
-    df = pd.DataFrame({"time": pd.to_datetime(time)}).reset_index(drop=True)
     on = _compressor_state_hysteresis(signal.reset_index(drop=True), on_threshold, off_threshold)
-    df["compressor_on"] = on.to_numpy()
+    return state_from_mask(time, on.to_numpy(), settle_s)
+
+
+def state_from_mask(time: pd.Series, on: np.ndarray, settle_s: float) -> pd.DataFrame:
+    """running_state columns from a boolean compressor-on mask."""
+    df = pd.DataFrame({"time": pd.to_datetime(time)}).reset_index(drop=True)
+    df["compressor_on"] = np.asarray(on, dtype=bool)
     starts = df["compressor_on"] & ~df["compressor_on"].shift(fill_value=True)
     start_time = df["time"].where(starts).ffill()
     df["seconds_since_start"] = (df["time"] - start_time).dt.total_seconds()
@@ -97,6 +109,10 @@ def short_runs_finding(
 def _start_events(power: pd.DataFrame, state: pd.DataFrame) -> pd.DataFrame:
     rows = []
     on = state["compressor_on"].to_numpy()
+    heater = (
+        state["defrost_heater"].to_numpy() if "defrost_heater" in state else np.zeros(len(on), bool)
+    )
+    recovery = state["recovery"].to_numpy() if "recovery" in state else np.zeros(len(on), bool)
     times = state["time"]
     idx_starts = np.flatnonzero(state["start"].to_numpy())
     for k, i in enumerate(idx_starts):
@@ -119,6 +135,9 @@ def _start_events(power: pd.DataFrame, state: pd.DataFrame) -> pd.DataFrame:
                 "first_power_W": power["power_W"].iloc[i],
                 "first_current_A": power["current_A"].iloc[i] if "current_A" in power else np.nan,
                 "complete": bool(len(off_after)),
+                # run cut short by a defrost starting / first run after a defrost
+                "ended_by_defrost": bool(len(off_after)) and bool(heater[end_i]),
+                "after_defrost": bool(recovery[i]),
             }
         )
     return pd.DataFrame(
@@ -130,6 +149,8 @@ def _start_events(power: pd.DataFrame, state: pd.DataFrame) -> pd.DataFrame:
             "first_power_W",
             "first_current_A",
             "complete",
+            "ended_by_defrost",
+            "after_defrost",
         ],
     )
 
@@ -186,10 +207,24 @@ def _mean(series: pd.Series | None, mask: pd.Series) -> float | None:
 
 
 def analyse_electrical_diagnostics(
-    power: pd.DataFrame, th: ElectricalThresholds = DEFAULT_ELECTRICAL_THRESHOLDS
+    power: pd.DataFrame,
+    th: ElectricalThresholds = DEFAULT_ELECTRICAL_THRESHOLDS,
+    *,
+    evaporator_temp: pd.Series | None = None,
 ) -> ElectricalDiagnostics:
+    """Compressor cycles, supply quality and power factor from the power log.
+
+    Defrosts are separated first (see diagnostics.defrost): electric-defrost heater samples
+    are not compressor running, and the recovery run after each defrost is left out of the
+    steady-state averages. `evaporator_temp` (°C, time-indexed) confirms natural defrosts.
+    """
     power = power.sort_values("time").reset_index(drop=True)
-    state = compressor_state(power, th)
+    active = compressor_state(power, th)["compressor_on"].to_numpy()
+    defrost = analyse_defrost(power, active, th.defrost, evaporator_temp=evaporator_temp)
+    state = state_from_mask(power["time"], active & ~defrost.heater, th.settle_seconds)
+    state["steady"] &= ~defrost.recovery
+    state["defrost_heater"] = defrost.heater
+    state["recovery"] = defrost.recovery
     events = _start_events(power, state)
 
     t = state["time"]
@@ -204,22 +239,24 @@ def analyse_electrical_diagnostics(
     nominal_hz = th.nominal_frequency_hz or (
         (60.0 if freq_mean > 55.0 else 50.0) if freq_mean is not None else 50.0
     )
-    complete = events[events["complete"]]
+    # Typical cycle: complete runs not cut short by, or recovering from, a defrost.
+    typical = events[events["complete"] & ~events["ended_by_defrost"] & ~events["after_defrost"]]
     summary: dict[str, Any] = {
         "duration_hours": hours,
         "starts": starts,
         "starts_per_hour": _starts_per_hour(events, starts, hours),
         "runtime_percent": float(state["compressor_on"].mean() * 100.0) if len(state) else 0.0,
-        "mean_on_minutes": float(complete["on_minutes"].mean()) if len(complete) else None,
-        "mean_off_minutes": float(events["off_minutes_before"].mean())
-        if events["off_minutes_before"].notna().any()
+        "mean_on_minutes": float(typical["on_minutes"].mean()) if len(typical) else None,
+        "mean_off_minutes": float(typical["off_minutes_before"].mean())
+        if typical["off_minutes_before"].notna().any()
         else None,
         "settle_seconds_excluded": th.settle_seconds,
         "steady_power_W": _mean(col("power_W"), steady),
         "steady_current_A": _mean(col("current_A"), steady),
         "steady_voltage_V": _mean(col("voltage_V"), steady),
         "steady_power_factor": _mean(col("power_factor"), steady),
-        "off_power_W": _mean(col("power_W"), ~state["compressor_on"]),
+        "off_power_W": _mean(col("power_W"), pd.Series(~active)),
+        "defrost": defrost.summary,
         "max_start_current_A": float(events["first_current_A"].max()) if len(events) else None,
         "voltage": _band_check(
             col("voltage_V") if col("voltage_V") is not None else pd.Series(dtype=float),
@@ -234,7 +271,7 @@ def analyse_electrical_diagnostics(
     }
 
     findings: list[DiagnosticFinding] = []
-    done = events[events["complete"]]
+    done = events[events["complete"] & ~events["ended_by_defrost"]]
     short = short_runs_finding(done["start_time"], done["on_minutes"], th.very_short_run_minutes)
     if short is not None:
         findings.append(short)
@@ -294,6 +331,12 @@ def analyse_electrical_diagnostics(
                 ),
             )
         )
+    findings.extend(defrost.findings)
+    summary["warnings"] = defrost.warnings
     return ElectricalDiagnostics(
-        summary, events, state[["time", "compressor_on", "steady"]], findings
+        summary,
+        events,
+        state[["time", "compressor_on", "steady", "defrost_heater", "recovery"]],
+        findings,
+        defrost.events,
     )
