@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ade_insight.core.probe_calibration import CalibrationSet, format_calibration_lines
 from ade_insight.diagnostics.electrical import ElectricalThresholds
 from ade_insight.diagnostics.refrigeration import (
     METRIC_INFO,
@@ -539,6 +540,9 @@ class DiagnosticsResults(QWidget):
         parts = [f"Test files {r.window['start'][:16]} → {r.window['end'][:16]}"]
         if r.pressure is not None:
             parts.append(f"Thermo source: {r.thermo_source or 'unknown'}")
+        cal = (r.probe_calibration or {}).get("applied") or []
+        if cal:
+            parts.append(f"Probe calibration: {len(cal)} probe(s), see Details")
         parts += [
             f"System type: {r.threshold_preset}",
             f"Saved: {out.summary_path.parent.parent.name}",
@@ -617,7 +621,10 @@ def findings_html(findings: list[dict[str, str]]) -> str:
 
 def system_details_text(r) -> str:
     """Plain-text detail for a SystemDiagnosticResult: channels, readings, electrical, sync."""
-    lines = ["CHANNELS (temperature file)"]
+    lines = format_calibration_lines(r.probe_calibration)
+    if lines:
+        lines.append("")
+    lines.append("CHANNELS (temperature file)")
     lines += [f"  {name}: {', '.join(cols)}" for name, cols in r.channels.items()] or ["  none"]
     lines += ["", "STEADY-RUNNING READINGS (°C, first 2 min after each start excluded)"]
     for key, value in r.readings.items():
@@ -690,7 +697,13 @@ class DiagnosticsPanel:
         self._log = log or (lambda _s: None)
         self._on_plots = on_plots or (lambda _p: None)
 
-    def run(self, out_root: Path, parent: QWidget | None = None) -> Path | None:
+    def run(
+        self,
+        out_root: Path,
+        parent: QWidget | None = None,
+        *,
+        calibration: CalibrationSet | None = None,
+    ) -> Path | None:
         """Validate, analyse and display. Returns the output folder, or None on error."""
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = out_root / stamp / "diagnostics"
@@ -712,6 +725,7 @@ class DiagnosticsPanel:
                     thresholds=thresholds,
                     out_dir=out_dir,
                     schematic_svg=schematic,
+                    probe_calibration=calibration,
                 )
             else:
                 out = run_refrigeration_diagnostic(

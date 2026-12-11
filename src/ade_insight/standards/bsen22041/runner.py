@@ -24,6 +24,7 @@ from ade_insight.core.plots import (
     plot_power,
     plot_voltage_current,
 )
+from ade_insight.core.probe_calibration import CalibrationSet, apply_calibration
 from ade_insight.core.products import (
     PRODUCTS,
     check_food_temps_against_target,
@@ -188,6 +189,7 @@ def run_bsen22041(
     probe_distance_m: float = 2.5,
     stamp: str | None = None,
     product_name: str | None = None,
+    probe_calibration: CalibrationSet | None = None,
 ) -> Bsen22041RunResult:
     stamp = stamp or dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = out_dir / stamp
@@ -205,6 +207,9 @@ def run_bsen22041(
         time_base="excel_days",
     )
     warnings.extend(temp_rep.warnings)
+    # Probe calibration: every downstream result uses the corrected temperatures.
+    temp_df, cal_report = apply_calibration(temp_df, probe_calibration)
+    warnings.extend(cal_report.warnings)
 
     # Parse power (local clock)
     power_df = parse_power_txt_si(power_file, tz=tz)
@@ -482,6 +487,7 @@ def run_bsen22041(
 
     # Summary for GUI
     summary: dict[str, Any] = {
+        "probe_calibration": cal_report.to_dict(),
         "software_name": "ADE Insight",
         "test_start": str(qc.test_start),
         "tz": tz,

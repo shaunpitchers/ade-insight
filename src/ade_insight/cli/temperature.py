@@ -5,6 +5,10 @@ from pathlib import Path
 import typer
 
 from ade_insight.analysis.temperature import analyse_temperature
+from ade_insight.core.probe_calibration import (
+    calibration_from_options,
+    format_calibration_lines,
+)
 
 app = typer.Typer(help="Standalone temperature/RH analysis tools")
 
@@ -27,7 +31,19 @@ def analyse(
     ),
     ambient_temp_col: str | None = typer.Option(None, "--ambient-temp-col"),
     ambient_rh_col: str | None = typer.Option(None, "--ambient-rh-col"),
+    probe_calibration: Path | None = typer.Option(
+        None, "--probe-calibration", exists=True, help="Calibration CSV: probe, reading, reference"
+    ),
+    probe_offset: list[str] | None = typer.Option(
+        None,
+        "--probe-offset",
+        help="Manual offset PROBE=K or PROBE=K:TOLERANCE (default ±0.5 K). Repeatable.",
+    ),
 ) -> None:
+    try:
+        calibration = calibration_from_options(probe_calibration, probe_offset)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
     result = analyse_temperature(
         temp_file=temp_file,
         out_dir=out_dir,
@@ -37,8 +53,11 @@ def analyse(
         probe_columns=probe_col,
         ambient_temp_col=ambient_temp_col,
         ambient_rh_col=ambient_rh_col,
+        probe_calibration=calibration,
     )
 
+    for line in format_calibration_lines(result.summary.get("probe_calibration")):
+        typer.echo(line)
     typer.echo(f"Output: {result.run_dir}")
     typer.echo(f"Summary: {result.summary_path}")
     typer.echo(f"Stats: {result.stats_path}")

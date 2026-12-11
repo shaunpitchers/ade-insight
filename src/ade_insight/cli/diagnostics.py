@@ -151,6 +151,12 @@ def system(
     ),
     preset: str = typer.Option("Default", "--preset", help="Threshold preset: Default, Freezer"),
     refrigerant: str | None = typer.Option(None, "--refrigerant"),
+    probe_calibration: Path | None = typer.Option(
+        None, "--probe-calibration", exists=True, help="Calibration CSV: probe, reading, reference"
+    ),
+    probe_offset: list[str] | None = typer.Option(
+        None, "--probe-offset", help="Manual offset PROBE=K or PROBE=K:TOLERANCE. Repeatable."
+    ),
     evaporator_airflow_m3h: float | None = typer.Option(None, "--evaporator-airflow-m3h"),
     condenser_airflow_m3h: float | None = typer.Option(None, "--condenser-airflow-m3h"),
     nominal_voltage_v: float = typer.Option(230.0, "--nominal-voltage"),
@@ -170,7 +176,20 @@ def system(
         raise typer.BadParameter(f"--preset must be one of {', '.join(THRESHOLD_PRESETS)}")
     if pressure_csv is not None and not refrigerant:
         raise typer.BadParameter("--refrigerant is required with --pressure")
+    from ade_insight.core.probe_calibration import (
+        apply_calibration,
+        calibration_from_options,
+        format_calibration_lines,
+    )
+
+    try:
+        calibration = calibration_from_options(probe_calibration, probe_offset)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
     temps, _ = parse_temp_rh_csv(temp_csv)
+    temps, cal_report = apply_calibration(temps, calibration)
+    for line in format_calibration_lines(cal_report.to_dict()):
+        typer.echo(line)
     pressure = parse_pressure_log(pressure_csv)[0] if pressure_csv is not None else None
     thermo = get_thermo_provider(refprop_root) if pressure is not None else None
     result = analyse_system(
@@ -185,6 +204,7 @@ def system(
         thresholds=THRESHOLD_PRESETS[preset],
         pressure_offset_s=pressure_offset_s,
         auto_sync_pressure=auto_sync,
+        probe_calibration=cal_report.to_dict(),
     )
     if result.pressure is not None:
         sync = result.pressure["time_sync"]

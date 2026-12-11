@@ -4,9 +4,26 @@ from pathlib import Path
 
 import typer
 
+from ade_insight.core.probe_calibration import (
+    CalibrationSet,
+    calibration_from_options,
+    format_calibration_lines,
+)
 from ade_insight.standards.bsen22041.runner import run_bsen22041
 
 app = typer.Typer(help="BS EN 22041 tools")
+
+
+def _calibration(path: Path | None, offsets: list[str] | None) -> CalibrationSet | None:
+    try:
+        return calibration_from_options(path, offsets)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+
+
+def _echo_calibration(summary: dict) -> None:
+    for line in format_calibration_lines(summary.get("probe_calibration")):
+        typer.echo(line)
 
 
 @app.command("align")
@@ -28,7 +45,16 @@ def align(
     ceiling_col: str | None = typer.Option(None, "--ceiling-col"),
     rh_col: str | None = typer.Option(None, "--rh-col"),
     probe_distance_m: float = typer.Option(2.5, "--probe-distance-m"),
+    probe_calibration: Path | None = typer.Option(
+        None, "--probe-calibration", exists=True, help="Calibration CSV: probe, reading, reference"
+    ),
+    probe_offset: list[str] | None = typer.Option(
+        None,
+        "--probe-offset",
+        help="Manual offset PROBE=K or PROBE=K:TOLERANCE (default ±0.5 K). Repeatable.",
+    ),
 ):
+    calibration = _calibration(probe_calibration, probe_offset)
     result = run_bsen22041(
         temp_file=temp_file,
         power_file=power_file,
@@ -45,8 +71,10 @@ def align(
         ceiling_col=ceiling_col,
         rh_col=rh_col,
         probe_distance_m=probe_distance_m,
+        probe_calibration=calibration,
     )
 
+    _echo_calibration(result.summary)
     typer.echo(f"Output: {result.run_dir}")
     typer.echo(f"QC: {result.qc_path}")
     typer.echo(f"Summary: {result.summary_path}")

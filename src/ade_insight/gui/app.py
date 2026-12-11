@@ -47,8 +47,10 @@ from PySide6.QtWidgets import (
 
 from ade_insight.analysis.electrical import analyse_electrical
 from ade_insight.analysis.temperature import analyse_temperature
+from ade_insight.core.probe_calibration import format_calibration_lines
 from ade_insight.core.products import PRODUCTS
 from ade_insight.gui.diagnostics_panel import DiagnosticsPanel
+from ade_insight.gui.probe_calibration import ProbeCalibrationBox
 
 # parsing temp only for "load columns" helper
 from ade_insight.io.temp_csv import parse_temp_rh_csv
@@ -466,6 +468,7 @@ class MainWindow(QMainWindow):
             on_plots=lambda plots: self.diag_plots.set_plots(plots, self._open_plot_viewer),
         )
         self.diagnostics.results.add_tab(self.diag_plots, "Plots")
+        self.probe_cal = ProbeCalibrationBox(self._probe_columns)
         self.tabs.insertTab(0, self.diagnostics.results, "Diagnostics")
 
         # Layout
@@ -504,6 +507,7 @@ class MainWindow(QMainWindow):
         self.left_stack.addWidget(left_scroll)
         self.left_stack.addWidget(diag_scroll)
         left_panel.addWidget(self.left_stack, 1)
+        left_panel.addWidget(self.probe_cal)  # shared by every mode that reads temperatures
 
         file_box = QGroupBox("Inputs")
         file_form = QFormLayout(file_box)
@@ -572,6 +576,7 @@ class MainWindow(QMainWindow):
 
         self.left_stack.setCurrentIndex(1 if is_diag else 0)
         self.btn_diagnose.setVisible(is_bsen)
+        self.probe_cal.setVisible(not is_electrical)
         diag_index = self.tabs.indexOf(self.diagnostics.results)
         log_index = self.tabs.indexOf(self.log)
         for i in range(self.tabs.count()):
@@ -608,6 +613,20 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowTitle("ADE Insight — Electrical analysis")
             self.brand_subtitle.setText("Standalone electrical and compressor cycling analysis")
+
+    def _probe_columns(self) -> list[str]:
+        """Column names of the current temperature file, for the manual-offset probe list."""
+        is_diag = (self.analysis_mode.currentData() or "") == "diagnostics"
+        path = (
+            self.diagnostics.inputs.temp_file.text() if is_diag else self.temp_path.text()
+        ).strip()
+        if not path or not Path(path).is_file():
+            return []
+        try:
+            cols = pd.read_csv(path, nrows=0).columns
+        except (OSError, ValueError):
+            return []
+        return [str(c) for c in cols if str(c).strip().lower() not in {"time", "date"}]
 
     def diagnose_this_test(self) -> None:
         """Switch to diagnostics with this test's files and its last-24 h window."""
@@ -923,6 +942,9 @@ class MainWindow(QMainWindow):
         }.get(str(analysis_type), "ADE Insight — BS EN 22041")
         lines.append(title)
         lines.append("")
+        cal_lines = format_calibration_lines(summary.get("probe_calibration"))
+        if cal_lines:
+            lines += [*cal_lines, ""]
         if summary.get("input_file"):
             lines.append(f"Input: {summary.get('input_file', '')}")
         if summary.get("test_start"):
@@ -1191,8 +1213,16 @@ class MainWindow(QMainWindow):
 
         mode = self.analysis_mode.currentData() or "bsen22041"
 
+        try:
+            calibration = None if mode == "electrical" else self.probe_cal.calibration()
+        except ValueError as e:
+            QMessageBox.critical(self, "Probe calibration", str(e))
+            return
+
         if mode == "diagnostics":
-            run_dir = self.diagnostics.run(Path(out_dir or "out/gui"), parent=self)
+            run_dir = self.diagnostics.run(
+                Path(out_dir or "out/gui"), parent=self, calibration=calibration
+            )
             if run_dir is not None:
                 self._last_run_dir = run_dir
             return
@@ -1246,6 +1276,7 @@ class MainWindow(QMainWindow):
                     time_base="excel_days",
                     ambient_temp_col=overrides["ta_col"],
                     ambient_rh_col=overrides["rh_col"],
+                    probe_calibration=calibration,
                 )
             elif mode == "electrical":
                 self.log_line("Running standalone electrical analysis…")
@@ -1275,6 +1306,7 @@ class MainWindow(QMainWindow):
                     coverage_max_missing_percent=float(self.coverage_max_missing_percent.value()),
                     probe_distance_m=float(self.probe_distance_m.value()),
                     product_name=product_name,
+                    probe_calibration=calibration,
                     **overrides,
                 )
 

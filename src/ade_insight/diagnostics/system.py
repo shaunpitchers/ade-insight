@@ -65,6 +65,7 @@ class SystemDiagnosticResult:
     thermo_source: str | None = None
     threshold_preset: str = DEFAULT_THRESHOLDS.name
     airflow_m3h: dict[str, float | None] = field(default_factory=dict)  # manual entries
+    probe_calibration: dict[str, Any] | None = None  # CalibrationReport.to_dict()
 
     def to_dict(self) -> dict[str, Any]:
         frames = {
@@ -136,6 +137,7 @@ def analyse_system(
     pressure_offset_s: float = 0.0,
     auto_sync_pressure: bool = False,
     min_sync_matches: int = 3,
+    probe_calibration: dict[str, Any] | None = None,
 ) -> SystemDiagnosticResult:
     """Steady-state averages over [start, end) of the test's power and temperature logs.
 
@@ -338,6 +340,7 @@ def analyse_system(
         refrigerant=refrigerant,
         thermo_source=getattr(thermo, "source_name", None) if thermo is not None else None,
         threshold_preset=thresholds.name,
+        probe_calibration=probe_calibration,
         airflow_m3h={
             "evaporator_airflow_m3h": evaporator_airflow_m3h,
             "condenser_airflow_m3h": condenser_airflow_m3h,

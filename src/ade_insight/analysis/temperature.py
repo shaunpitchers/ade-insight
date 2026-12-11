@@ -9,6 +9,7 @@ from typing import Any
 
 import pandas as pd
 
+from ade_insight.core.probe_calibration import CalibrationSet, apply_calibration
 from ade_insight.core.temp_plots import plot_ambient_twin_axis, plot_foodstuff_temps
 from ade_insight.core.temp_stats import (
     compute_column_stats,
@@ -87,6 +88,7 @@ def analyse_temperature(
     ambient_temp_col: str | None = None,
     ambient_rh_col: str | None = None,
     stamp: str | None = None,
+    probe_calibration: CalibrationSet | None = None,
 ) -> TemperatureAnalysisResult:
     stamp = stamp or dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = out_dir / stamp
@@ -99,6 +101,7 @@ def analyse_temperature(
         numeric_time_is_utc=numeric_time_is_utc,
         time_base=time_base,
     )
+    df, cal_report = apply_calibration(df, probe_calibration)
 
     detected_food = detect_foodstuff_columns(df)
     numeric_cols = _numeric_columns(df, exclude={"time"})
@@ -139,6 +142,7 @@ def analyse_temperature(
         plots["ambient"] = str(ambient_plot)
 
     summary: dict[str, Any] = {
+        "probe_calibration": cal_report.to_dict(),
         "analysis_type": "temperature",
         "input_file": str(temp_file),
         "tz": tz,

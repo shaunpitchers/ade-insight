@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ade_insight.core.probe_calibration import CalibrationSet, apply_calibration
 from ade_insight.diagnostics.electrical import (
     DEFAULT_ELECTRICAL_THRESHOLDS,
     ElectricalThresholds,
@@ -87,6 +88,7 @@ def run_system_diagnostic(
     auto_sync_pressure: bool = False,
     tz: str = "Europe/London",
     schematic_svg: Path | None = DEFAULT_SCHEMATIC_SVG,
+    probe_calibration: CalibrationSet | None = None,
 ) -> SystemRunOutput:
     """Diagnose a test from its log files; write summary, CSVs, plots and the schematic."""
     from ade_insight.diagnostics.plots import (
@@ -101,6 +103,7 @@ def run_system_diagnostic(
 
     power = parse_power_txt_si(power_path, tz=tz)
     temps, _ = parse_temp_rh_csv(temp_path, tz=tz)
+    temps, cal_report = apply_calibration(temps, probe_calibration)
     pressure = parse_pressure_log(pressure_path, tz=tz)[0] if pressure_path else None
     if pressure is not None and thermo is None:
         raise ValueError("A thermo provider is needed with a pressure log.")
@@ -118,6 +121,7 @@ def run_system_diagnostic(
         thermo=thermo,
         pressure_offset_s=pressure_offset_s,
         auto_sync_pressure=auto_sync_pressure,
+        probe_calibration=cal_report.to_dict(),
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
