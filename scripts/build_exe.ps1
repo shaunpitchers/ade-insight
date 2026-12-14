@@ -85,7 +85,7 @@ Invoke-Native $Py @(
 ) "PyInstaller"
 
 $App = Join-Path $RepoRoot "dist\ade-insight"
-foreach ($exe in @("ade-insight.exe", "adeinsight.exe")) {
-  if (-not (Test-Path (Join-Path $App $exe))) { Die "PyInstaller did not produce $exe in $App" }
+foreach ($built in @("ade-insight.exe", "adeinsight.exe")) {
+  if (-not (Test-Path (Join-Path $App $built))) { Die "PyInstaller did not produce $built in $App" }
 }
 Note "App folder: $App"

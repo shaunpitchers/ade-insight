@@ -69,9 +69,9 @@ Invoke-Native $heat @(
 Msg "[2/4] Building the MSI (version $Version)"
 # -arch x64 makes every component 64-bit to match Program Files (64-bit); without it ICE80 fails.
 foreach ($src in @((Join-Path $Wix "Product.wxs"), $Harvest)) {
-  $obj = Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($src) + ".wixobj")
+  $wixobj = Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($src) + ".wixobj")
   Invoke-Native $candle @(
-    "-nologo", "-arch", "x64", "-dVersion=$Version", "-dSourceDir=$AppDir", "-out", $obj, $src
+    "-nologo", "-arch", "x64", "-dVersion=$Version", "-dSourceDir=$AppDir", "-out", $wixobj, $src
   ) "candle ($src)"
 }
 Invoke-Native $light (@(
