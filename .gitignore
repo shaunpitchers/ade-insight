@@ -9,6 +9,8 @@ dist-installer/
 pip-wheel-metadata/
 *.whl
 .pyi_build/
+# downloaded by build_msi.ps1
+build/installer/wix3/vc_redist.x64.exe
 *.spec.bak
 *.log
 
@@ -18,6 +20,7 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-build/
 venv/
 env/
 

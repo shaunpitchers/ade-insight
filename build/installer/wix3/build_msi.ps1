@@ -1,82 +1,102 @@
-$ErrorActionPreference = "Stop"
+# Build the MSI and the setup EXE (MSI + VC++ runtime) from the PyInstaller folder with
+# WiX Toolset v3. Run by scripts\build_windows.ps1 after build_exe.ps1; can be run alone.
+param(
+  [string]$Version,                 # X.Y.Z; default: from pyproject.toml
+  [string]$AppDir = "dist\ade-insight",
+  [string]$OutDir = "dist-installer",
+  [switch]$NoValidate,              # skip ICE validation (light -sval)
+  [switch]$CheckOnly                # just check WiX is installed
+)
 
-function Msg($m) { Write-Host "`n==> $m" }
-function Die($m) { Write-Error $m; exit 1 }
+. (Join-Path $PSScriptRoot "..\..\..\scripts\_build_common.ps1")
+Set-Location $RepoRoot  # .wxs paths (icon, licence) are relative to the repo root
 
-# Repo root: build/installer/wix3 -> build/installer -> build -> repo root
-$Root = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
-Set-Location $Root
-
-# Canonical wix folder (under build/)
-$Wix = Join-Path $Root "build\installer\wix3"
-
-# Output directory for MSI/EXE
-$OutDir = Join-Path $Root "dist-installer"
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-# Check WiX tools exist on PATH
-foreach ($tool in @("heat", "candle", "light")) {
-  if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-    Die "WiX tool '$tool' not found on PATH. Install WiX Toolset (v3) and ensure tools are available in this shell."
+# WiX 3 tools: on PATH, else via the WIX variable its installer sets, else the default folder.
+function Find-WixBin {
+  $candle = Get-Command candle -ErrorAction SilentlyContinue
+  if ($candle) { return (Split-Path $candle.Source) }
+  if ($env:WIX -and (Test-Path (Join-Path $env:WIX "bin\candle.exe"))) {
+    return (Join-Path $env:WIX "bin")
   }
+  $found = Get-ChildItem -Path "${env:ProgramFiles(x86)}\WiX Toolset v3*\bin\candle.exe" `
+    -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+  if ($found) { return $found.DirectoryName }
+  return $null
 }
 
-Msg "[1/5] Build app folder via PyInstaller..."
-& "$Root\scripts\build_exe.ps1"
+$WixBin = Find-WixBin
+if (-not $WixBin) {
+  Die ("WiX Toolset v3 was not found. Install WiX v3.14 from " +
+    "https://github.com/wixtoolset/wix3/releases (wix314.exe). It needs .NET Framework 3.5: " +
+    "Windows Features > '.NET Framework 3.5'. Then open a new terminal and run this again. " +
+    "(Or build without the installer: build.cmd -SkipMsi)")
+}
+if ($CheckOnly) {
+  Note "WiX: $WixBin"
+  exit 0
+}
+$heat = Join-Path $WixBin "heat.exe"
+$candle = Join-Path $WixBin "candle.exe"
+$light = Join-Path $WixBin "light.exe"
 
-# Expect PyInstaller one-folder output (match your spec name)
-$DistApp = Join-Path $Root "dist\ade-insight"
-if (!(Test-Path $DistApp)) { Die "Missing PyInstaller output folder: $DistApp" }
+if (-not $Version) { $Version = Get-ProjectVersion }
+$Version = ([regex]::Match($Version, '^\d+\.\d+\.\d+')).Value  # MSI versions are numeric
+if (-not $Version) { Die "The version must start with X.Y.Z (numbers)." }
 
-Msg "[2/5] Harvest dist folder into WiX components..."
-$HarvestWxs = Join-Path $Wix "harvest.wxs"
-if (Test-Path $HarvestWxs) { Remove-Item -Force $HarvestWxs }
-
-heat dir "$DistApp" `
-  -cg ADEInsightFiles `
-  -dr INSTALLFOLDER `
-  -gg -sreg -srd -sfrag `
-  -var var.SourceDir `
-  -out "$HarvestWxs"
-
-Msg "[3/5] Build MSI..."
-candle -nologo `
-  -dSourceDir="$DistApp" `
-  -out "$OutDir\\" `
-  "$Wix\Product.wxs" `
-  "$HarvestWxs"
-
+$Wix = Join-Path $RepoRoot "build\installer\wix3"
+$AppDir = (Resolve-Path $AppDir -ErrorAction SilentlyContinue).Path
+if (-not $AppDir -or -not (Test-Path (Join-Path $AppDir "ade-insight.exe"))) {
+  Die "PyInstaller app folder not found (dist\ade-insight). Run scripts\build_exe.ps1 first."
+}
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+$Obj = Join-Path $OutDir "obj"
+if (Test-Path $Obj) { Remove-Item -Recurse -Force $Obj }
+New-Item -ItemType Directory -Force -Path $Obj | Out-Null
 $MsiPath = Join-Path $OutDir "ade_insight.msi"
-light -nologo -ext WixUIExtension `
-  -out "$MsiPath" `
-  "$OutDir\Product.wixobj" `
-  "$OutDir\harvest.wixobj"
+$SetupExe = Join-Path $OutDir "ADEInsightSetup.exe"
+foreach ($old in @($MsiPath, $SetupExe)) { if (Test-Path $old) { Remove-Item -Force $old } }
+$validate = @()
+if ($NoValidate) { $validate = @("-sval") }
 
-Write-Host "MSI created: $MsiPath"
+Msg "[1/4] Harvesting the app folder (WiX $WixBin)"
+$Harvest = Join-Path $Obj "harvest.wxs"
+Invoke-Native $heat @(
+  "dir", $AppDir, "-nologo", "-cg", "ADEInsightFiles", "-dr", "INSTALLFOLDER",
+  "-ag", "-sreg", "-srd", "-sfrag", "-var", "var.SourceDir", "-out", $Harvest
+) "heat (harvest)"
 
-Msg "[4/5] Ensure vc_redist.x64.exe present..."
+Msg "[2/4] Building the MSI (version $Version)"
+# -arch x64 makes every component 64-bit to match Program Files (64-bit); without it ICE80 fails.
+foreach ($src in @((Join-Path $Wix "Product.wxs"), $Harvest)) {
+  $obj = Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($src) + ".wixobj")
+  Invoke-Native $candle @(
+    "-nologo", "-arch", "x64", "-dVersion=$Version", "-dSourceDir=$AppDir", "-out", $obj, $src
+  ) "candle ($src)"
+}
+Invoke-Native $light (@(
+  "-nologo", "-spdb", "-out", $MsiPath,
+  (Join-Path $Obj "Product.wixobj"), (Join-Path $Obj "harvest.wixobj")
+) + $validate) "light (MSI)"
+
+Msg "[3/4] VC++ runtime for the setup EXE"
 $VcRedist = Join-Path $Wix "vc_redist.x64.exe"
-if (!(Test-Path $VcRedist)) {
+if (-not (Test-Path $VcRedist)) {
   $url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-  Write-Host "Downloading VC++ redist from: $url"
-  Invoke-WebRequest -Uri $url -OutFile $VcRedist
+  Note "Downloading $url"
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $VcRedist
 }
 
-Msg "[5/5] Build Bootstrapper EXE..."
-candle -nologo `
-  -out "$OutDir\\" `
-  -ext WixBalExtension `
-  -ext WixUtilExtension `
-  "$Wix\Bundle.wxs"
+Msg "[4/4] Building the setup EXE"
+$exts = @("-ext", "WixBalExtension", "-ext", "WixUtilExtension")
+Invoke-Native $candle (@(
+  "-nologo", "-arch", "x64", "-dVersion=$Version", "-dMsiPath=$MsiPath",
+  "-out", (Join-Path $Obj "Bundle.wixobj"), (Join-Path $Wix "Bundle.wxs")
+) + $exts) "candle (bundle)"
+Invoke-Native $light (@(
+  "-nologo", "-spdb", "-out", $SetupExe, (Join-Path $Obj "Bundle.wixobj")
+) + $exts + $validate) "light (setup EXE)"
 
-$SetupExe = Join-Path $OutDir "ADEInsightSetup.exe"
-light -nologo `
-  -out "$SetupExe" `
-  -ext WixBalExtension `
-  -ext WixUtilExtension `
-  "$OutDir\Bundle.wixobj"
-
-Write-Host ""
-Write-Host "DONE."
-Write-Host "MSI:  $MsiPath"
-Write-Host "EXE:  $SetupExe"
+Note "MSI:       $MsiPath"
+Note "Setup EXE: $SetupExe"

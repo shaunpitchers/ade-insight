@@ -6,6 +6,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# A windowed (PyInstaller) app would otherwise flash a console for each console subprocess.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
 
 class PdfUnavailable(RuntimeError):
     """No converter (Microsoft Word on Windows, or LibreOffice) is available."""
@@ -35,7 +38,7 @@ def _uno_python(soffice: str) -> str | None:
         if (
             exe
             and subprocess.run(
-                [exe, "-c", "import uno"], capture_output=True, check=False
+                [exe, "-c", "import uno"], capture_output=True, check=False, **_NO_WINDOW
             ).returncode
             == 0
         ):
@@ -92,6 +95,7 @@ def docx_to_pdf(
                 text=True,
                 timeout=timeout_s,
                 check=False,
+                **_NO_WINDOW,
             )
             if result.returncode == 0 and pdf.is_file():
                 return pdf, []
@@ -110,6 +114,7 @@ def docx_to_pdf(
             text=True,
             timeout=timeout_s,
             check=False,
+            **_NO_WINDOW,
         )
         produced = Path(tmp, docx.with_suffix(".pdf").name)
         if result.returncode != 0 or not produced.is_file():

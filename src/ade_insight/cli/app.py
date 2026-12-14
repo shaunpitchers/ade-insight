@@ -41,7 +41,7 @@ def version() -> None:
 
 
 def main() -> None:
-    app(prog_name="ade_insight")
+    app(prog_name="adeinsight")
 
 
 if __name__ == "__main__":

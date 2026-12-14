@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Built by build\installer\wix3\build_msi.ps1, which passes Version and MsiPath. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:bal="http://schemas.microsoft.com/wix/BalExtension"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
 
   <Bundle
       Name="ADE Insight"
-      Version="0.2.0"
+      Version="$(var.Version)"
       Manufacturer="ADE"
       UpgradeCode="{4df6f4b4-278d-4b83-8553-ae5e456866a0}"
       IconSourceFile="src\ade_insight\gui\assets\adande_logo.ico">
@@ -41,7 +42,7 @@
 
       <MsiPackage
           Id="ADEInsightMSI"
-          SourceFile="dist-installer\ade_insight.msi"
+          SourceFile="$(var.MsiPath)"
           DisplayName="ADE Insight"
           Visible="no"
           Vital="yes"

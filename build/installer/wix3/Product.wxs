@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Built by build\installer\wix3\build_msi.ps1, which passes:
+       Version    from pyproject.toml (numeric X.Y.Z)
+       SourceDir  the PyInstaller folder (dist\ade-insight), harvested into ADEInsightFiles
+     Paths below are relative to the repo root (the script runs from there). -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
 
   <Product
     Id="*"
     Name="ADE Insight"
     Language="1033"
-    Version="0.2.0"
+    Version="$(var.Version)"
     Manufacturer="ADE"
     UpgradeCode="{C30A05CC-7163-406B-A36D-F2B8A2BB0A07}">
 
@@ -16,7 +20,8 @@
       Platform="x64" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of ADE Insight is already installed." />
-    <MediaTemplate />
+    <!-- One self-contained .msi (no separate cab1.cab to lose when it's copied). -->
+    <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Icon Id="AppIcon.ico" SourceFile="src\ade_insight\gui\assets\adande_logo.ico" />
@@ -34,11 +39,11 @@
               Name="ADE Insight"
               Description="ADE Insight"
               Target="[INSTALLFOLDER]ade-insight.exe"
-              WorkingDirectory="INSTALLFOLDER" />
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="AppIcon.ico"
+              IconIndex="0" />
             <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
-	    <RegistryValue
-	      Icon="AppIcon.ico"
-	      IconIndex="0"
+            <RegistryValue
               Root="HKLM"
               Key="Software\ADE\ADEInsight"
               Name="Installed"
@@ -50,9 +55,32 @@
       </Directory>
     </Directory>
 
+    <!-- Put the install folder on the system PATH so `adeinsight` (the CLI) works in any
+         new terminal. Removed again on uninstall. -->
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="CliOnPath" Guid="{9B911A14-D713-4131-8755-7E37D6E7D6FD}">
+        <Environment
+          Id="PathEntry"
+          Name="PATH"
+          Value="[INSTALLFOLDER]"
+          Part="last"
+          Action="set"
+          System="yes"
+          Permanent="no" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\ADE\ADEInsight"
+          Name="CliOnPath"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
     <Feature Id="MainFeature" Title="ADE Insight" Level="1">
       <ComponentGroupRef Id="ADEInsightFiles" />
       <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="CliOnPath" />
     </Feature>
 
   </Product>

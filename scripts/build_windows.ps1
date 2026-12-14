@@ -1,92 +1,80 @@
-$ErrorActionPreference = "Stop"
+# Build everything for a Windows release: app folder (PyInstaller), zip, MSI and setup EXE
+# (WiX v3), with .sha256 checksums, into artifacts\. Easiest: double-click build.cmd.
+#   build.cmd                 full build
+#   build.cmd -SkipMsi        app folder + zip only (no WiX needed)
+#   build.cmd -Fresh          recreate the build venv first
+#   build.cmd -NoValidate     skip MSI ICE validation
+param([switch]$SkipMsi, [switch]$Fresh, [switch]$NoValidate)
 
-function Msg($m) { Write-Host "`n==> $m" }
-function Die($m) { Write-Error $m; exit 1 }
+. (Join-Path $PSScriptRoot "_build_common.ps1")
+Set-Location $RepoRoot
 
-# --- config ---
-$RepoRoot = (Resolve-Path "$PSScriptRoot\..").Path
-$VenvDir = Join-Path $RepoRoot ".venv"
+$Version = Get-ProjectVersion
 $ArtifactsDir = Join-Path $RepoRoot "artifacts"
-$PyInstallerSpec = Join-Path $RepoRoot "build\pyinstaller\adeinsight.spec"
-$WixBuildScript = Join-Path $RepoRoot "build\installer\wix3\build_msi.ps1"
-$DistDir = Join-Path $RepoRoot "dist"
-$DistApp = Join-Path $RepoRoot "dist\ade-insight"
+$App = Join-Path $RepoRoot "dist\ade-insight"
+$MsiScript = Join-Path $RepoRoot "build\installer\wix3\build_msi.ps1"
+$Name = "ADE-Insight_v$Version"
 
-# Ensure artifacts directory exists early (before any Copy-Item)
+Msg "ADE Insight $Version - Windows build"
+
+# Releases are built from their tag (docs/release-workflow.md). Warn, don't stop: test builds
+# from a branch are fine.
+if (Get-Command git -ErrorAction SilentlyContinue) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $dirty = git status --porcelain --untracked-files=no 2>$null
+  $tag = git describe --tags --exact-match 2>$null
+  $ErrorActionPreference = $saved
+  if ($dirty) { Warn "Uncommitted changes: this build won't match any commit." }
+  if ($tag -ne "v$Version") { Warn "Not on tag v${Version} - fine for a test build, not for a release." }
+}
+
+# Check WiX first so a missing install fails now, not after the 10-minute exe build.
+if (-not $SkipMsi) {
+  Msg "Checking WiX Toolset"
+  & powershell -NoProfile -ExecutionPolicy Bypass -File $MsiScript -CheckOnly
+  if ($LASTEXITCODE -ne 0) { exit 1 }
+}
+
+$exeArgs = @()
+if ($Fresh) { $exeArgs = @("-Fresh") }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_exe.ps1") @exeArgs
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
+Msg "Checking the built CLI"
+$saved = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$built = & (Join-Path $App "adeinsight.exe") version 2>&1
+$ErrorActionPreference = $saved
+if ($LASTEXITCODE -ne 0 -or ([string]$built).Trim() -ne $Version) {
+  Die "adeinsight.exe version gave '$built' (expected $Version)."
+}
+Note "adeinsight.exe version -> $Version"
+
+if (Test-Path $ArtifactsDir) { Remove-Item -Recurse -Force $ArtifactsDir }
 New-Item -ItemType Directory -Force -Path $ArtifactsDir | Out-Null
 
-# --- checks ---
-Msg "Checking Python"
-$py = Get-Command python -ErrorAction SilentlyContinue
-if (-not $py) { Die "Python not found on PATH. Install Python 3.10+ and retry." }
+Msg "Zipping the app folder"
+$Zip = Join-Path $ArtifactsDir "${Name}_windows_x64.zip"
+Compress-Archive -Path $App -DestinationPath $Zip
 
-$pyver = python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
-Msg "Python version: $pyver"
-python -c "import sys; assert sys.version_info >= (3,10)" | Out-Null
-
-Msg "Creating venv: $VenvDir"
-if (-not (Test-Path $VenvDir)) {
-  python -m venv $VenvDir
+if (-not $SkipMsi) {
+  $msiArgs = @("-Version", $Version, "-AppDir", $App, "-OutDir", (Join-Path $RepoRoot "dist-installer"))
+  if ($NoValidate) { $msiArgs += "-NoValidate" }
+  & powershell -NoProfile -ExecutionPolicy Bypass -File $MsiScript @msiArgs
+  if ($LASTEXITCODE -ne 0) { exit 1 }
+  Copy-Item (Join-Path $RepoRoot "dist-installer\ade_insight.msi") (Join-Path $ArtifactsDir "${Name}_setup.msi")
+  Copy-Item (Join-Path $RepoRoot "dist-installer\ADEInsightSetup.exe") (Join-Path $ArtifactsDir "${Name}_setup.exe")
 }
 
-. (Join-Path $VenvDir "Scripts\Activate.ps1")
-
-Msg "Upgrading pip"
-python -m pip install --upgrade pip
-
-Msg "Installing project + build deps"
-pip install -e ".[dev,gui]"
-pip install pyinstaller build
-
-Msg "Building wheel/sdist (sanity check)"
-python -m build | Out-Null
-
-# --- PyInstaller build ---
-if (-not (Test-Path $PyInstallerSpec)) { Die "PyInstaller spec not found: $PyInstallerSpec" }
-
-Msg "Running PyInstaller"
-pyinstaller --noconfirm --clean $PyInstallerSpec
-
-if (-not (Test-Path $DistDir)) { Die "dist/ not found after PyInstaller run." }
-
-# Clean previous copied app to avoid mixing old/new
-$CopiedAppDir = Join-Path $ArtifactsDir "ade-insight"
-if (Test-Path $CopiedAppDir) { Remove-Item -Recurse -Force $CopiedAppDir }
-
-Msg "Copying EXE folder to artifacts"
-if (Test-Path $DistApp) {
-  Copy-Item -Recurse -Force $DistApp $CopiedAppDir
-} else {
-  # fallback: copy whole dist once
-  $CopiedDistDir = Join-Path $ArtifactsDir "dist"
-  if (Test-Path $CopiedDistDir) { Remove-Item -Recurse -Force $CopiedDistDir }
-  Copy-Item -Recurse -Force $DistDir $CopiedDistDir
+Msg "SHA256 checksums"
+Get-ChildItem -Path $ArtifactsDir -File | ForEach-Object {
+  $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+  "$hash  $($_.Name)" | Out-File -Encoding ascii -FilePath "$($_.FullName).sha256"
 }
 
-# --- WiX MSI build (optional) ---
-$BuiltMsi = $null
-if (Test-Path $WixBuildScript) {
-  Msg "Running WiX MSI build script"
-  powershell -ExecutionPolicy Bypass -File $WixBuildScript
-
-  $msis = Get-ChildItem -Path $RepoRoot -Recurse -Filter "*.msi" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending
-  if ($msis.Count -gt 0) { $BuiltMsi = $msis[0].FullName }
-} else {
-  Msg "WiX build script not found (skipping MSI build): $WixBuildScript"
+Msg "Done: $ArtifactsDir"
+Get-ChildItem -Path $ArtifactsDir -File | ForEach-Object {
+  Note ("{0,-45} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB))
 }
-
-if ($BuiltMsi) {
-  Msg "Copying MSI to artifacts"
-  Copy-Item -Force $BuiltMsi $ArtifactsDir
-}
-
-# --- checksums ---
-Msg "Generating SHA256 checksums"
-Get-ChildItem -Path $ArtifactsDir -Recurse -File | ForEach-Object {
-  $hash = Get-FileHash $_.FullName -Algorithm SHA256
-  "$($hash.Hash)  $($_.Name)" | Out-File -Encoding ascii -FilePath "$($_.FullName).sha256"
-}
-
-Msg "Done. Artifacts are in: $ArtifactsDir"
-Write-Host "Next: test the EXE/MSI on a clean Windows machine."
+Write-Host "`nNext: install the setup EXE on a clean Windows machine and check it starts."
