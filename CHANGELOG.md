@@ -27,6 +27,35 @@ https://semver.org/
 
 ---
 
+## [0.4.1] - 2026-12-14
+
+### Added
+
+* `build.cmd`: one-step Windows build (app folder, zip, MSI and setup EXE with `.sha256`
+  checksums in `artifacts\`), with prerequisite checks and clear errors
+* Console `adeinsight.exe` (CLI) installed alongside the GUI and added to the system PATH
+
+### Changed
+
+* Installer version taken from `pyproject.toml` (was fixed at 0.2.0); release files named
+  `ADE-Insight_vX.Y.Z_*` as in the release workflow
+* PyInstaller bundles only the Qt and matplotlib parts the app uses (smaller, faster build)
+* Build uses its own venv with the `gui` extra only (no dev tools such as CoolProp)
+* `pywin32` added to the `gui` extra on Windows so PDF export through Word works
+
+### Fixed
+
+* MSI build: invalid shortcut icon attribute, 64-bit components (ICE80) and a separate
+  `cab1.cab` the MSI depended on
+* Build scripts ran PyInstaller twice, ignored failed steps and only worked from the repo root
+* PDF export no longer flashes console windows in the installed app
+* Build never uses a conda/Anaconda Python (the exe failed with "DLL load failed while
+  importing _ctypes"); MSI ICE38/43/57 errors on the Start Menu shortcut
+* Reinstalling a build of the same version replaces the installed copy instead of installing
+  beside it (left stale files behind)
+
+---
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
