@@ -19,7 +19,11 @@
       InstallScope="perMachine"
       Platform="x64" />
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of ADE Insight is already installed." />
+    <!-- AllowSameVersionUpgrades: a rebuild with the same version replaces the installed copy
+         instead of installing beside it into the same folder (ICE61 warning is expected). -->
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of ADE Insight is already installed." />
     <!-- One self-contained .msi (no separate cab1.cab to lose when it's copied). -->
     <MediaTemplate EmbedCab="yes" />
 
