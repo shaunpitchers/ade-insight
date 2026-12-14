@@ -43,8 +43,10 @@
               Icon="AppIcon.ico"
               IconIndex="0" />
             <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
+            <!-- ICE38/43/57 treat the Start Menu as per-user, so this marker key path must be
+                 under HKCU even though the install (and the shortcut) is per-machine. -->
             <RegistryValue
-              Root="HKLM"
+              Root="HKCU"
               Key="Software\ADE\ADEInsight"
               Name="Installed"
               Type="integer"

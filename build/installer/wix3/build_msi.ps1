@@ -74,8 +74,9 @@ foreach ($src in @((Join-Path $Wix "Product.wxs"), $Harvest)) {
     "-nologo", "-arch", "x64", "-dVersion=$Version", "-dSourceDir=$AppDir", "-out", $wixobj, $src
   ) "candle ($src)"
 }
+# ICE60 (versioned non-font files with no language: every DLL) is noise that hides real errors.
 Invoke-Native $light (@(
-  "-nologo", "-spdb", "-out", $MsiPath,
+  "-nologo", "-spdb", "-sice:ICE60", "-out", $MsiPath,
   (Join-Path $Obj "Product.wixobj"), (Join-Path $Obj "harvest.wixobj")
 ) + $validate) "light (MSI)"
 
