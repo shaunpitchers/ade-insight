@@ -9,23 +9,49 @@ $VenvDir = Join-Path $RepoRoot ".venv-build"
 $Py = Join-Path $VenvDir "Scripts\python.exe"
 $Spec = Join-Path $RepoRoot "build\pyinstaller\adeinsight.spec"
 
-# A real Python 3.10+: the "py" launcher first, then python/python3 on PATH. The Microsoft Store
-# "python" alias is a stub that fails this check, so it is skipped.
-function Find-Python {
+# Python used for the build venv: 3.10+ and NOT conda/Anaconda. Conda keeps DLLs the
+# interpreter needs (ffi-8.dll for ctypes, OpenSSL, sqlite) in Library\bin, which PyInstaller
+# misses from a venv, so the built exe fails with "DLL load failed while importing _ctypes".
+$PyCheck = "import os, sys; ok = sys.version_info >= (3, 10) and not os.path.isdir(" +
+  "os.path.join(sys.base_prefix, 'conda-meta')); print(sys.executable) if ok else sys.exit(1)"
+
+function Test-Python([string]$Exe, [string[]]$Pre) {
   $saved = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   try {
-    foreach ($cand in @("py -3", "python", "python3")) {
-      $parts = $cand -split " "
-      $exe = $parts[0]
-      $pre = @($parts | Select-Object -Skip 1)
-      if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { continue }
-      $code = "import sys; print(sys.executable) if sys.version_info >= (3, 10) else sys.exit(1)"
-      $out = & $exe @pre -c $code 2>$null
-      if ($LASTEXITCODE -eq 0 -and $out) { return ([string]($out | Select-Object -Last 1)).Trim() }
-    }
-  } finally { $ErrorActionPreference = $saved }
+    if (-not (Get-Command $Exe -ErrorAction SilentlyContinue)) { return $null }
+    $out = & $Exe @Pre -c $PyCheck 2>$null
+    if ($LASTEXITCODE -eq 0 -and $out) { return ([string]($out | Select-Object -Last 1)).Trim() }
+  } catch { } finally { $ErrorActionPreference = $saved }
   return $null
+}
+
+# Every Python the "py" launcher knows (newest first), then python/python3 on PATH. The
+# Microsoft Store "python" alias is a stub that fails the check, so it is skipped too.
+function Find-Python {
+  $cands = @()
+  if (Get-Command py -ErrorAction SilentlyContinue) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $listing = & py -0p 2>$null
+    $ErrorActionPreference = $saved
+    foreach ($line in $listing) {
+      $m = [regex]::Match([string]$line, '^\s*-\S+\s+(?:\*\s+)?(.+\.exe)\s*$')
+      if ($m.Success) { $cands += $m.Groups[1].Value }
+    }
+  }
+  $cands += @("python", "python3")
+  foreach ($c in $cands) {
+    $found = Test-Python $c @()
+    if ($found) { return $found }
+  }
+  return $null
+}
+
+# A build venv made from conda (by an older version of this script) has to be remade.
+if ((Test-Path $Py) -and -not (Test-Python $Py @())) {
+  Msg "The build venv was made from a conda Python (or is broken): recreating it"
+  $Fresh = $true
 }
 
 if ($Fresh -and (Test-Path $VenvDir)) {
@@ -37,8 +63,9 @@ if (-not (Test-Path $Py)) {
   Msg "Creating the build venv (.venv-build)"
   $base = Find-Python
   if (-not $base) {
-    Die ("Python 3.10 or newer was not found. Install it from https://www.python.org/downloads/ " +
-      "(tick 'Add python.exe to PATH'), open a new terminal and run this again.")
+    Die ("No suitable Python found: need Python 3.10+ from https://www.python.org/downloads/ " +
+      "(Anaconda/conda Pythons can't be used to build). Install it, open a new terminal and " +
+      "run this again.")
   }
   Note "Using $base"
   Invoke-Native $base @("-m", "venv", $VenvDir) "Creating the venv"
